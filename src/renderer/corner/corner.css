@@ -1,0 +1,27 @@
+@import "../common/theme.css";
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+#corner-settings {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-mute);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.5;
+  box-shadow: 0 2px 10px var(--shadow);
+  transition: opacity 0.15s, color 0.15s;
+}
+
+#corner-settings:hover { opacity: 1; color: var(--text); }

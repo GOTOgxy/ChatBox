@@ -11,6 +11,10 @@ html, body {
 }
 
 body {
+  position: relative;
+  --tile: 44px;
+  --logo: 40px;
+  --tile-img: 26px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -18,6 +22,7 @@ body {
   gap: 6px;
   overflow-y: auto;
   overflow-x: hidden;
+  border-right: 1px solid var(--border);
   -webkit-app-region: drag;
 }
 
@@ -34,14 +39,14 @@ body::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 2px; }
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 2px 0 10px;
+  padding: 2px 0 6px;
   -webkit-app-region: drag;
   cursor: default;
 }
 
 .logo {
-  width: 40px;
-  height: 40px;
+  width: var(--logo);
+  height: var(--logo);
   border: none;
   border-radius: 11px;
   background: transparent;
@@ -64,15 +69,26 @@ body::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 2px; }
 .logo:hover { transform: scale(1.06); }
 
 .app-name {
+  display: none;
   font-size: 9.5px;
   color: var(--text-faint);
   letter-spacing: 0.4px;
 }
 
+.brand-divider {
+  width: 24px;
+  height: 1px;
+  background: var(--border);
+  margin: 0 0 6px;
+  flex-shrink: 0;
+}
+
+body.wide .brand-divider { display: none; }
+
 #sites {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: calc(var(--tile) * 0.14);
   align-items: center;
   -webkit-app-region: no-drag;
 }
@@ -81,16 +97,17 @@ body::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 2px; }
 
 .site-btn {
   position: relative;
-  width: 44px;
-  height: 44px;
+  width: var(--tile);
+  height: var(--tile);
   border: none;
-  border-radius: 12px;
+  border-radius: calc(var(--tile) * 0.27);
+  background: transparent;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   color: #fff;
-  font-size: 18px;
+  font-size: calc(var(--tile) * 0.41);
   font-weight: 700;
   opacity: 0.9;
   transition: opacity 0.12s, transform 0.12s, border-radius 0.12s;
@@ -136,19 +153,80 @@ body::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 2px; }
 
 .badge.show { display: flex; }
 
-.site-btn img {
-  width: 26px;
-  height: 26px;
+.site-btn img, .tile img {
+  width: var(--tile-img);
+  height: var(--tile-img);
   border-radius: 7px;
   object-fit: contain;
   pointer-events: none;
 }
 
-.site-btn.has-icon {
+.site-btn.has-icon, .tile.has-icon {
   border: 1px solid var(--card-border);
 }
 
-.site-btn.light-tile { border-color: var(--border-input); }
+.site-btn.light-tile, .tile.light-tile { border-color: var(--border-input); }
+
+.tile {
+  position: relative;
+  width: var(--tile);
+  height: var(--tile);
+  border-radius: calc(var(--tile) * 0.27);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: calc(var(--tile) * 0.41);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.site-name { display: none; }
+
+#resize-handle {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100vh;
+  cursor: ew-resize;
+  -webkit-app-region: no-drag;
+  z-index: 20;
+  display: none;
+}
+
+body.can-resize #resize-handle { display: block; }
+
+#resize-handle:hover { background: var(--accent); opacity: 0.4; }
+body.resizing #resize-handle { background: var(--accent); opacity: 0.6; }
+body.resizing { cursor: ew-resize; }
+
+body.wide { align-items: stretch; padding: 10px 8px; }
+body.wide #titlebar { flex-direction: row; justify-content: flex-start; gap: 8px; padding: 2px 2px 10px; }
+body.wide .app-name { display: block; font-size: 12px; letter-spacing: 0.2px; }
+body.wide #sites { align-items: stretch; }
+body.wide .site-btn { width: 100%; height: 40px; justify-content: flex-start; gap: 10px; padding: 0 8px; border-radius: 10px; }
+body.wide .site-btn:hover { background: var(--bg-hover); }
+body.wide .site-btn.active { background: var(--bg-hover); }
+body.wide .tile { width: 30px; height: 30px; border-radius: 8px; font-size: 14px; }
+body.wide .tile img { width: 20px; height: 20px; }
+body.wide .site-name {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body.wide .add-btn, body.wide .tool-btn, body.wide .hidden-toggle {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0 12px;
+}
 
 .site-btn.dragging { opacity: 0.3; }
 

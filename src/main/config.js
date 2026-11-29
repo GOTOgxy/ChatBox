@@ -7,7 +7,7 @@ const PROFILE_DEFAULTS = {
   titlebarMode: 'floating',
   theme: 'dark',
   webTheme: 'system',
-  webDragStrip: false,
+  webDragStrip: true,
   webDragStripHeight: 16,
   accentColor: '#ff5fa2',
   homeUrl: '',
@@ -32,7 +32,16 @@ const PROFILE_DEFAULTS = {
 const LOCAL_DEFAULTS = {
   userAgent: '',
   lastActive: 'chatgpt',
+  startupMode: 'last',
+  startupSiteId: '',
   windowBounds: null,
+  sidebarHidden: false,
+  sidebarHotkey: '',
+  sidebarWidth: 64,
+  sidebarResizable: false,
+  sidebarEdgeWidth: 16,
+  cornerButton: false,
+  siteZoom: {},
   sync: {
     enabled: false,
     autoSync: false,
@@ -132,4 +141,4 @@ function siteById(id) {
   return SITES.find((site) => site.id === id);
 }
 
-module.exports = { load, save, siteById, profilePath, localPath, PROFILE_KEYS, LOCAL_KEYS };
+module.exports = { load, save, siteById, profilePath, localPath, PROFILE_KEYS, LOCAL_KEYS, PROFILE_DEFAULTS, LOCAL_DEFAULTS };

@@ -58,6 +58,8 @@ if (forceSoftware) {
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 
 const SIDEBAR_WIDTH = 64;
+const SIDEBAR_MIN = 40;
+const SIDEBAR_MAX = 300;
 const TITLEBAR_HEIGHT = 42;
 const ROOT = path.join(__dirname, '..', '..');
 const APP_ICON_ICO = path.join(ROOT, 'assets', 'icon.ico');
@@ -94,8 +96,11 @@ let panelReady = false;
 let pendingPanelPayload = null;
 let titlebarWindow = null;
 let titlebarView = null;
+let floatingTitlebarWidth = 0;
+let cornerView = null;
 let dockedTitlebarVisible = true;
 let dockedDrag = null;
+let sidebarResize = null;
 let tray = null;
 let config = null;
 let sites = [];
@@ -103,6 +108,10 @@ let activeSiteId = null;
 let quitting = false;
 const siteViews = new Map();
 const recentOrder = [];
+let sidebarOverlay = false;
+let edgeDwell = 0;
+let edgeTimer = null;
+let lastWheelZoom = 0;
 
 function siteById(id) {
   return sites.find((site) => site.id === id);
@@ -261,20 +270,27 @@ const DRAG_STRIP_ID = '__chatbox_drag_strip__';
 
 function dragStripInjectCode() {
   const stripHeight = Math.max(4, Math.min(60, Number(config.webDragStripHeight) || 16));
+  const enabled = config.webDragStrip ? 'true' : 'false';
   return `(() => {
-    const existing = document.getElementById('${DRAG_STRIP_ID}');
-    if (existing) existing.remove();
-    if (!${config.webDragStrip ? 'true' : 'false'}) return;
-    const strip = document.createElement('div');
-    strip.id = '${DRAG_STRIP_ID}';
-    strip.style.cssText = 'position:fixed;top:0;left:0;right:0;height:${stripHeight}px;z-index:2147483647;-webkit-app-region:drag;cursor:grab;background:transparent;';
-    document.documentElement.appendChild(strip);
+    let strip = document.getElementById('${DRAG_STRIP_ID}');
+    if (!strip) {
+      strip = document.createElement('div');
+      strip.id = '${DRAG_STRIP_ID}';
+      document.documentElement.appendChild(strip);
+    }
+    // 用持久节点切换 app-region(而非反复增删节点):样式变化能可靠触发 Chromium
+    // 重算可拖动区域,避免「关闭后仍可拖动」(删除节点有时不触发区域重算)。
+    strip.style.cssText = ${enabled}
+      ? 'position:fixed;top:0;left:0;right:0;height:${stripHeight}px;z-index:2147483647;-webkit-app-region:drag;cursor:grab;background:transparent;'
+      : 'position:fixed;top:0;left:0;right:0;height:0;z-index:2147483647;-webkit-app-region:no-drag;pointer-events:none;';
   })()`;
 }
 
 function applyDragStripToView(view) {
   if (!view || view.webContents.isDestroyed()) return;
-  view.webContents.executeJavaScript(dragStripInjectCode(), true).catch(() => {});
+  view.webContents.executeJavaScript(dragStripInjectCode(), true)
+    .then(() => { if (!view.webContents.isDestroyed()) view.webContents.invalidate(); })
+    .catch(() => {});
 }
 
 function applyDragStripToAll() {
@@ -331,7 +347,9 @@ function createSiteView(site) {
       partition: `persist:${site.id}`,
       backgroundThrottling: false,
       contextIsolation: true,
-      sandbox: true
+      sandbox: true,
+      preload: path.join(__dirname, '..', 'preload', 'site.js'),
+      additionalArguments: [`--chatbox-site-id=${site.id}`]
     }
   });
   view.setBackgroundColor('#ffffff');
@@ -346,11 +364,18 @@ function createSiteView(site) {
     }
     return { action: 'deny' };
   });
+  // 拦截自定义协议(bitbrowser:// 等)的主框架跳转,避免弹出系统「选择应用」对话框。
+  view.webContents.on('will-navigate', (event, url) => {
+    if (!/^https?:/i.test(url) && !/^about:/i.test(url)) {
+      event.preventDefault();
+    }
+  });
   view.webContents.on('did-finish-load', () => {
     const current = siteById(site.id);
     if (current && !current.icon) tryFetchFavicon(site.id);
     applyDragStripToView(view);
     applyStealthLate(view, site);
+    view.webContents.setZoomFactor(getSiteZoom(site.id));
   });
   view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
@@ -444,12 +469,180 @@ function broadcastTheme() {
   sendToSidebar('theme:update', { theme });
   if (panelView && !panelView.webContents.isDestroyed()) panelView.webContents.send('theme:update', { theme });
   if (titlebarView && !titlebarView.webContents.isDestroyed()) titlebarView.webContents.send('theme:update', { theme });
+  if (cornerView && !cornerView.webContents.isDestroyed()) cornerView.webContents.send('theme:update', { theme });
   if (switcherWindow && !switcherWindow.isDestroyed()) {
     const view = switcherWindow.contentView.children[0];
     if (view && !view.webContents.isDestroyed()) view.webContents.send('theme:update', { theme });
   }
   if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.setBackgroundColor(themeBg());
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(themeBg());
+}
+
+function sidebarPresent() {
+  return !config.sidebarHidden || sidebarOverlay;
+}
+
+// 侧边栏可见时把它放到最上层(overlay 浮出时盖在全宽站点之上);隐藏时移除。
+function ensureSidebarOnTop() {
+  if (!mainWindow || mainWindow.isDestroyed() || !sidebarView) return;
+  const has = mainWindow.contentView.children.includes(sidebarView);
+  if (!sidebarPresent()) {
+    if (has) mainWindow.contentView.removeChildView(sidebarView);
+    return;
+  }
+  if (has) mainWindow.contentView.removeChildView(sidebarView);
+  mainWindow.contentView.addChildView(sidebarView);
+}
+
+function showSidebarOverlay() {
+  if (!config.sidebarHidden || sidebarOverlay) return;
+  sidebarOverlay = true;
+  ensureSidebarOnTop();
+  layoutViews();
+}
+
+function hideSidebarOverlay() {
+  if (!sidebarOverlay) return;
+  sidebarOverlay = false;
+  ensureSidebarOnTop();
+  layoutViews();
+}
+
+function setSidebarHidden(hidden) {
+  config.sidebarHidden = Boolean(hidden);
+  configStore.save(config);
+  sidebarOverlay = false;
+  edgeDwell = 0;
+  ensureSidebarOnTop();
+  layoutViews();
+  syncCornerButton();
+  if (titlebarView && !titlebarView.webContents.isDestroyed()) {
+    titlebarView.webContents.send('sidebar:visibility', { hidden: config.sidebarHidden });
+  }
+  if (panelView && !panelView.webContents.isDestroyed()) {
+    panelView.webContents.send('sidebar:visibility', { hidden: config.sidebarHidden });
+  }
+  return { ok: true, hidden: config.sidebarHidden };
+}
+
+function setSidebarResizable(enabled) {
+  config.sidebarResizable = Boolean(enabled);
+  configStore.save(config);
+  sendToSidebar('sidebar:resizable', { enabled: config.sidebarResizable });
+  return { ok: true, sidebarResizable: config.sidebarResizable };
+}
+
+// 隐藏侧边栏时,鼠标贴窗口左缘停留片刻即浮出侧边栏(overlay);移开自动收起。
+function startEdgeWatch() {
+  if (edgeTimer) return;
+  edgeTimer = setInterval(() => {
+    if (!config.sidebarHidden) { edgeDwell = 0; return; }
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused()) {
+      if (sidebarOverlay) hideSidebarOverlay();
+      edgeDwell = 0;
+      return;
+    }
+    const bounds = mainWindow.getBounds();
+    const display = screen.getDisplayMatching(bounds);
+    const left = Math.max(bounds.x, display.workArea.x);
+    const edgeWidth = Math.max(2, Math.min(40, Number(config.sidebarEdgeWidth) || 16));
+    const point = screen.getCursorScreenPoint();
+    const insideY = point.y >= bounds.y && point.y <= bounds.y + bounds.height;
+    if (!sidebarOverlay) {
+      const inStrip = insideY && point.x >= left && point.x <= left + edgeWidth;
+      if (inStrip) {
+        edgeDwell += 90;
+        if (edgeDwell >= 180) { showSidebarOverlay(); edgeDwell = 0; }
+      } else {
+        edgeDwell = 0;
+      }
+    } else if (!insideY || point.x < bounds.x || point.x > bounds.x + currentSidebarWidth()) {
+      hideSidebarOverlay();
+    }
+  }, 90);
+}
+
+const CORNER_SIZE = 34;
+const CORNER_MARGIN = 14;
+
+function titlebarEffectivelyHidden() {
+  if (config.titlebarMode === 'docked') return !dockedTitlebarVisible;
+  return !titlebarWindow || titlebarWindow.isDestroyed() || !titlebarWindow.isVisible();
+}
+
+// 右下角设置按钮:设置开启时常驻;否则仅在「侧边栏 + 标题栏都隐藏」时作为兜底跳出。
+function cornerShouldShow() {
+  const fallback = config.sidebarHidden && titlebarEffectivelyHidden();
+  return Boolean(config.cornerButton) || fallback;
+}
+
+function positionCornerButton() {
+  if (!cornerView || cornerView.webContents.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+  const bounds = mainWindow.getContentBounds();
+  cornerView.setBounds({
+    x: Math.max(0, bounds.width - CORNER_SIZE - CORNER_MARGIN),
+    y: Math.max(0, bounds.height - CORNER_SIZE - CORNER_MARGIN),
+    width: CORNER_SIZE,
+    height: CORNER_SIZE
+  });
+}
+
+function syncCornerButton() {
+  if (!mainWindow || mainWindow.isDestroyed() || !cornerView) return;
+  const has = mainWindow.contentView.children.includes(cornerView);
+  if (cornerShouldShow()) {
+    if (has) mainWindow.contentView.removeChildView(cornerView);
+    mainWindow.contentView.addChildView(cornerView);
+    positionCornerButton();
+  } else if (has) {
+    mainWindow.contentView.removeChildView(cornerView);
+  }
+}
+
+function createCornerView() {
+  cornerView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'corner.js'),
+      contextIsolation: true,
+      sandbox: false
+    }
+  });
+  cornerView.setBackgroundColor('#00000000');
+  cornerView.webContents.loadFile(path.join(ROOT, 'src', 'renderer', 'corner', 'index.html'));
+  cornerView.webContents.on('did-finish-load', () => {
+    cornerView.webContents.send('theme:update', { theme: config.theme || 'dark' });
+  });
+}
+
+// 网页缩放:按站点隔离,持久化在本机 local.json(不同步)。
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 2.0;
+const ZOOM_STEP = 1.1;
+function clampZoom(factor) {
+  return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, factor));
+}
+function getSiteZoom(id) {
+  return clampZoom(Number((config.siteZoom || {})[id]) || 1);
+}
+function setSiteZoom(id, factor) {
+  const value = clampZoom(factor);
+  if (!config.siteZoom) config.siteZoom = {};
+  config.siteZoom[id] = value;
+  configStore.save(config);
+  const view = siteViews.get(id);
+  if (view && !view.webContents.isDestroyed()) view.webContents.setZoomFactor(value);
+  if (activeSiteId === id && titlebarView && !titlebarView.webContents.isDestroyed()) {
+    titlebarView.webContents.send('titlebar:zoom', { zoom: value });
+  }
+  return value;
+}
+function stepSiteZoom(id, direction) {
+  const current = getSiteZoom(id);
+  return setSiteZoom(id, direction === 'in' ? current * ZOOM_STEP : current / ZOOM_STEP);
+}
+
+function currentSidebarWidth() {
+  return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(Number(config.sidebarWidth) || SIDEBAR_WIDTH)));
 }
 
 function layoutViews() {
@@ -459,41 +652,38 @@ function layoutViews() {
   const height = bounds.height;
   const dockedShown = config.titlebarMode === 'docked' && dockedTitlebarVisible;
   const topOffset = dockedShown ? TITLEBAR_HEIGHT : 0;
-  setViewBoundsNudged(sidebarView, { x: 0, y: topOffset, width: SIDEBAR_WIDTH, height: Math.max(0, height - topOffset) });
+  // 隐藏态站点占满全宽;overlay 浮出不改站点布局,只把侧边栏盖上去。
+  const sidebarW = currentSidebarWidth();
+  const siteX = config.sidebarHidden ? 0 : sidebarW;
+  if (sidebarPresent()) {
+    setViewBounds(sidebarView, { x: 0, y: topOffset, width: sidebarW, height: Math.max(0, height - topOffset) });
+  }
   const activeView = siteViews.get(activeSiteId);
   if (activeView) {
-    setViewBoundsNudged(activeView, { x: SIDEBAR_WIDTH, y: topOffset, width: Math.max(0, width - SIDEBAR_WIDTH), height: Math.max(0, height - topOffset) });
+    setViewBounds(activeView, { x: siteX, y: topOffset, width: Math.max(0, width - siteX), height: Math.max(0, height - topOffset) });
   }
   if (dockedShown && titlebarView && !titlebarView.webContents.isDestroyed()) {
-    setViewBoundsNudged(titlebarView, { x: 0, y: 0, width, height: TITLEBAR_HEIGHT });
+    setViewBounds(titlebarView, { x: 0, y: 0, width, height: TITLEBAR_HEIGHT });
   }
+  if (cornerShouldShow()) positionCornerButton();
 }
 
-function setViewBoundsNudged(view, bounds) {
+function setViewBounds(view, bounds) {
   if (!view || view.webContents.isDestroyed()) return;
   const current = view.getBounds();
-  const sameBounds = current.x === bounds.x && current.y === bounds.y && current.width === bounds.width && current.height === bounds.height;
-  if (sameBounds && view.__chatboxPainted && !view.__chatboxForcePaint) {
+  if (current.x === bounds.x && current.y === bounds.y && current.width === bounds.width && current.height === bounds.height) {
     return;
   }
-  view.__chatboxForcePaint = false;
-  view.__chatboxPainted = true;
-  if (sameBounds) {
-    view.setBounds({ ...bounds, height: bounds.height + 1 });
-    setTimeout(() => {
-      if (!view.webContents.isDestroyed()) view.setBounds(bounds);
-    }, 30);
-  } else {
-    view.setBounds(bounds);
-  }
+  view.setBounds(bounds);
 }
 
+// 用 invalidate() 强制重绘,取代过去「bounds +1 再还原」的 hack——后者会引起可见的闪烁。
 function forceRepaintViews() {
-  if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.__chatboxForcePaint = true;
+  if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.webContents.invalidate();
   const activeView = siteViews.get(activeSiteId);
-  if (activeView && !activeView.webContents.isDestroyed()) activeView.__chatboxForcePaint = true;
-  if (titlebarView && !titlebarView.webContents.isDestroyed()) titlebarView.__chatboxForcePaint = true;
-  layoutViews();
+  if (activeView && !activeView.webContents.isDestroyed()) activeView.webContents.invalidate();
+  if (titlebarView && !titlebarView.webContents.isDestroyed()) titlebarView.webContents.invalidate();
+  if (cornerView && !cornerView.webContents.isDestroyed()) cornerView.webContents.invalidate();
 }
 
 function activateSite(id, { focus = true } = {}) {
@@ -507,8 +697,9 @@ function activateSite(id, { focus = true } = {}) {
   activeSiteId = id;
   const view = siteViews.get(id);
   mainWindow.contentView.addChildView(view);
-  mainWindow.contentView.addChildView(sidebarView);
+  ensureSidebarOnTop();
   layoutViews();
+  syncCornerButton();
   if (focus) view.webContents.focus();
   const index = recentOrder.indexOf(id);
   if (index !== -1) recentOrder.splice(index, 1);
@@ -554,20 +745,8 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
-  nudgeMainWindow();
+  forceRepaintViews();
   setTimeout(forceRepaintViews, 150);
-}
-
-function nudgeMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized() || mainWindow.isMinimized()) return;
-  const bounds = mainWindow.getBounds();
-  mainWindow.setBounds({ ...bounds, height: bounds.height + 1 });
-  setTimeout(() => {
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMaximized()) {
-      const current = mainWindow.getBounds();
-      if (current.height === bounds.height + 1) mainWindow.setBounds(bounds);
-    }
-  }, 60);
 }
 
 function toggleMainWindow() {
@@ -636,12 +815,28 @@ function createMainWindow() {
   sidebarView.setBackgroundColor(themeBg());
   mainWindow.contentView.addChildView(sidebarView);
   sidebarView.webContents.loadFile(path.join(ROOT, 'src', 'renderer', 'sidebar', 'index.html'));
+  createCornerView();
 
   const enabled = enabledSites();
-  const initial = enabled.some((site) => site.id === config.lastActive)
-    ? config.lastActive
-    : null;
-  if (initial) activateSite(initial, { focus: false });
+  const findEnabled = (id) => enabled.find((site) => site.id === id) || null;
+  const startupMode = config.startupMode || 'last';
+  let initial = null;
+  if (startupMode === 'site') {
+    initial = findEnabled(config.startupSiteId) || findEnabled(config.lastActive) || enabled[0] || null;
+  } else if (startupMode === 'home') {
+    initial = findEnabled(config.lastActive) || enabled[0] || null;
+  } else if (startupMode === 'last') {
+    initial = findEnabled(config.lastActive);
+  }
+  // 'blank' 时 initial 保持 null,启动后为空白。
+  if (initial) {
+    activateSite(initial.id, { focus: false });
+    // 「主页」模式:容器站点激活后,若设置了主页地址则跳转过去(留空即站点自身首页)。
+    if (startupMode === 'home' && config.homeUrl) {
+      const view = siteViews.get(initial.id);
+      if (view) view.webContents.loadURL(config.homeUrl);
+    }
+  }
   for (const site of enabled) {
     if (!recentOrder.includes(site.id)) recentOrder.push(site.id);
   }
@@ -675,9 +870,9 @@ function createMainWindow() {
   sidebarView.webContents.once('did-finish-load', () => {
     if (!startHidden) {
       mainWindow.show();
-      nudgeMainWindow();
-      setTimeout(() => { nudgeMainWindow(); forceRepaintViews(); }, 300);
-      setTimeout(() => { nudgeMainWindow(); forceRepaintViews(); }, 1000);
+      forceRepaintViews();
+      setTimeout(forceRepaintViews, 300);
+      setTimeout(forceRepaintViews, 1000);
     }
   });
   sidebarView.webContents.once('did-finish-load', () => {
@@ -689,15 +884,20 @@ function createMainWindow() {
       titlebarMode: config.titlebarMode,
       accentColor: config.accentColor,
       theme: config.theme || 'dark',
+      sidebarResizable: Boolean(config.sidebarResizable),
       opened: Array.from(siteViews.keys())
     });
   });
+  ensureSidebarOnTop();
+  layoutViews();
+  syncCornerButton();
 }
 
 function currentHotkeys() {
   return {
     switcher: config.switcherHotkey,
     showApp: config.showAppHotkey,
+    sidebar: config.sidebarHotkey,
     sites: { ...config.siteHotkeys }
   };
 }
@@ -830,7 +1030,8 @@ function openPanel(mode, extra = {}) {
   const panelBounds = panelWindow.getBounds();
   const display = screen.getDisplayMatching(mainBounds);
   const area = display.workArea;
-  let x = mainBounds.x + SIDEBAR_WIDTH + 10;
+  const sidebarOffset = config.sidebarHidden ? 0 : currentSidebarWidth();
+  let x = mainBounds.x + sidebarOffset + 10;
   let y = mainBounds.y + mainBounds.height - panelBounds.height - 16;
   x = Math.min(Math.max(x, area.x), area.x + area.width - panelBounds.width);
   y = Math.min(Math.max(y, area.y), area.y + area.height - panelBounds.height);
@@ -887,8 +1088,8 @@ function ensureTitlebarWindow() {
       width: 760,
       height: 56,
       frame: false,
-      resizable: true,
-      movable: true,
+      resizable: false,
+      movable: false,
       alwaysOnTop: true,
       skipTaskbar: true,
       show: false,
@@ -898,12 +1099,13 @@ function ensureTitlebarWindow() {
     });
     titlebarWindow.on('closed', () => {
       titlebarWindow = null;
+      floatingTitlebarWidth = 0;
     });
     titlebarWindow.on('blur', hideTitlebar);
     titlebarWindow.on('resize', () => {
       if (!titlebarWindow || titlebarWindow.isDestroyed() || !titlebarView) return;
       const bounds = titlebarWindow.getContentBounds();
-      titlebarView.setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height });
+      titlebarView.setBounds({ x: 0, y: 0, width: bounds.width, height: 56 });
     });
   }
   if (!titlebarWindow.contentView.children.includes(titlebarView)) {
@@ -912,13 +1114,41 @@ function ensureTitlebarWindow() {
   titlebarWindow.hide();
 }
 
+function positionFloatingTitlebar() {
+  if (config.titlebarMode === 'docked') return;
+  if (!titlebarWindow || titlebarWindow.isDestroyed() || !titlebarView || !titlebarWindow.isVisible()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const mainBounds = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(mainBounds);
+  const area = display.workArea;
+  const width = Math.min(760, Math.max(480, mainBounds.width - 24));
+  const height = 56;
+  let x = mainBounds.x + Math.round((mainBounds.width - width) / 2);
+  let y = mainBounds.y + 10;
+  x = Math.min(Math.max(x, area.x), area.x + area.width - width);
+  y = Math.min(Math.max(y, area.y), area.y + area.height - height);
+  // 主窗口拖动期间宽高已被钉死,这里的 width/height 恒定。对透明悬浮窗每帧用
+  // setBounds 写回固定宽高把尺寸钉死;setPosition(SWP_NOSIZE)会保留并逐帧累积撑大结果。
+  titlebarWindow.setBounds({ x, y, width, height });
+  titlebarView.setBounds({ x: 0, y: 0, width, height });
+  floatingTitlebarWidth = width;
+}
+
 function attachTitlebarEvents() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.on('resize', () => {
     layoutViews();
+    positionFloatingTitlebar();
+  });
+  mainWindow.on('move', () => {
+    positionFloatingTitlebar();
   });
   mainWindow.on('hide', () => {
     if (titlebarWindow && !titlebarWindow.isDestroyed()) titlebarWindow.hide();
+    hideSidebarOverlay();
+  });
+  mainWindow.on('blur', () => {
+    hideSidebarOverlay();
   });
 }
 
@@ -929,7 +1159,9 @@ function pushTitlebarState() {
     platform: process.platform,
     mode: config.titlebarMode,
     theme: config.theme || 'dark',
+    sidebarHidden: Boolean(config.sidebarHidden),
     site: siteById(activeSiteId),
+    zoom: getSiteZoom(activeSiteId),
     url: activeView ? activeView.webContents.getURL() : ''
   });
 }
@@ -950,6 +1182,7 @@ function toggleTitlebar() {
       pushTitlebarState();
     }
     layoutViews();
+    syncCornerButton();
     return;
   }
   ensureTitlebarWindow();
@@ -962,17 +1195,18 @@ function toggleTitlebar() {
   const area = display.workArea;
   const width = Math.min(760, Math.max(480, mainBounds.width - 24));
   const height = 56;
-  titlebarWindow.setSize(width, height);
-  titlebarView.setBounds({ x: 0, y: 0, width, height });
   let x = mainBounds.x + Math.round((mainBounds.width - width) / 2);
   let y = mainBounds.y + 10;
   x = Math.min(Math.max(x, area.x), area.x + area.width - width);
   y = Math.min(Math.max(y, area.y), area.y + area.height - height);
-  titlebarWindow.setPosition(x, y);
+  titlebarWindow.setBounds({ x, y, width, height });
+  floatingTitlebarWidth = width;
+  titlebarView.setBounds({ x: 0, y: 0, width, height });
   pushTitlebarState();
   titlebarWindow.show();
   titlebarWindow.focus();
   titlebarView.webContents.focus();
+  syncCornerButton();
 }
 
 function hideTitlebar() {
@@ -980,6 +1214,7 @@ function hideTitlebar() {
   if (titlebarWindow && !titlebarWindow.isDestroyed() && titlebarWindow.isVisible()) {
     titlebarWindow.hide();
   }
+  syncCornerButton();
 }
 
 function setTitlebarMode(mode) {
@@ -989,6 +1224,7 @@ function setTitlebarMode(mode) {
   if (config.titlebarMode === 'docked') dockedTitlebarVisible = true;
   ensureTitlebarWindow();
   layoutViews();
+  syncCornerButton();
   return { ok: true, titlebarMode: config.titlebarMode };
 }
 
@@ -996,6 +1232,37 @@ function stopDockedDrag() {
   if (dockedDrag) {
     clearInterval(dockedDrag.timer);
     dockedDrag = null;
+  }
+}
+
+// 侧边栏宽度拖拽:主进程轮询光标位置实时改宽,松手时落盘。
+function startSidebarResize() {
+  if (!config.sidebarResizable) return;
+  if (!mainWindow || mainWindow.isDestroyed() || sidebarResize) return;
+  sidebarResize = {
+    timer: setInterval(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        stopSidebarResize();
+        return;
+      }
+      const bounds = mainWindow.getContentBounds();
+      const point = screen.getCursorScreenPoint();
+      const next = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(point.x - bounds.x)));
+      if (next !== config.sidebarWidth) {
+        config.sidebarWidth = next;
+        layoutViews();
+      }
+    }, 16)
+  };
+}
+
+function stopSidebarResize() {
+  if (!sidebarResize) return;
+  clearInterval(sidebarResize.timer);
+  sidebarResize = null;
+  configStore.save(config);
+  if (panelView && !panelView.webContents.isDestroyed()) {
+    panelView.webContents.send('sidebar:width', { width: currentSidebarWidth() });
   }
 }
 
@@ -1014,6 +1281,7 @@ function registerShortcuts() {
   };
   tryRegister(config.switcherHotkey, toggleSwitcher, 'switcher');
   tryRegister(config.showAppHotkey, toggleMainWindow, 'showApp');
+  tryRegister(config.sidebarHotkey, () => setSidebarHidden(!config.sidebarHidden), 'sidebar');
   for (const site of enabledSites()) {
     tryRegister(config.siteHotkeys[site.id], () => {
       showMainWindow();
@@ -1027,9 +1295,11 @@ function setHotkey(kind, id, accelerator) {
   const previous =
     kind === 'switcher' ? config.switcherHotkey
     : kind === 'showApp' ? config.showAppHotkey
+    : kind === 'sidebar' ? config.sidebarHotkey
     : config.siteHotkeys[id];
   if (kind === 'switcher') config.switcherHotkey = accelerator;
   else if (kind === 'showApp') config.showAppHotkey = accelerator;
+  else if (kind === 'sidebar') config.sidebarHotkey = accelerator;
   else if (kind === 'site' && siteById(id)) config.siteHotkeys[id] = accelerator;
   else return { ok: false, error: 'unknown target' };
   const failed = registerShortcuts();
@@ -1037,6 +1307,7 @@ function setHotkey(kind, id, accelerator) {
   if (failed.includes(label)) {
     if (kind === 'switcher') config.switcherHotkey = previous;
     else if (kind === 'showApp') config.showAppHotkey = previous;
+    else if (kind === 'sidebar') config.sidebarHotkey = previous;
     else config.siteHotkeys[id] = previous;
     registerShortcuts();
     return { ok: false, error: 'register-failed', hotkeys: currentHotkeys() };
@@ -1083,7 +1354,7 @@ function rebuildTrayMenu() {
       }
     },
     {
-      label: forceSoftware ? '恢复硬件加速（重启）' : '兼容渲染模式（黑屏修复，重启）',
+      label: forceSoftware ? '硬件加速' : '兼容渲染',
       click: () => {
         writeRenderPref({ software: !forceSoftware });
         app.relaunch();
@@ -1209,9 +1480,126 @@ function setupIpc() {
   });
   ipcMain.on('titlebar:toggle', toggleTitlebar);
   ipcMain.on('titlebar:close', hideTitlebar);
+  ipcMain.on('sidebar:toggle', () => setSidebarHidden(!config.sidebarHidden));
+  ipcMain.on('sidebar:resize-start', () => startSidebarResize());
+  ipcMain.on('sidebar:resize-end', stopSidebarResize);
+  ipcMain.handle('settings:set-sidebar-resizable', (_event, enabled) => setSidebarResizable(enabled));
+  ipcMain.handle('settings:set-sidebar-width', (_event, width) => {
+    config.sidebarWidth = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(Number(width) || SIDEBAR_WIDTH)));
+    configStore.save(config);
+    layoutViews();
+    return { ok: true, sidebarWidth: config.sidebarWidth };
+  });
+  ipcMain.on('sidebar:logo-context-menu', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const activeView = siteViews.get(activeSiteId);
+    const menu = Menu.buildFromTemplate([
+      { label: '最小化', click: () => mainWindow.minimize() },
+      {
+        label: mainWindow.isMaximized() ? '还原' : '最大化',
+        click: () => {
+          if (mainWindow.isMaximized()) mainWindow.unmaximize();
+          else mainWindow.maximize();
+        }
+      },
+      { label: '关闭', click: () => mainWindow.close() },
+      { type: 'separator' },
+      {
+        label: '刷新',
+        enabled: Boolean(activeView),
+        click: () => {
+          const view = siteViews.get(activeSiteId);
+          if (view && !view.webContents.isDestroyed()) view.webContents.reload();
+        }
+      },
+      {
+        label: '关闭站点',
+        enabled: Boolean(activeView),
+        click: () => {
+          const id = activeSiteId;
+          if (!id) return;
+          const order = enabledSites();
+          const index = order.findIndex((item) => item.id === id);
+          closeSiteView(id);
+          const remaining = enabledSites();
+          if (remaining.length) {
+            activateSite(remaining[Math.min(Math.max(index, 0), remaining.length - 1)].id);
+          }
+        }
+      },
+      {
+        label: '关闭全部',
+        click: () => {
+          for (const id of Array.from(siteViews.keys())) closeSiteView(id);
+        }
+      },
+      { type: 'separator' },
+      {
+        label: config.sidebarResizable ? '锁定侧边栏' : '锁定侧边栏  ✓',
+        click: () => setSidebarResizable(!config.sidebarResizable)
+      },
+      { label: '设置', click: () => { showMainWindow(); openPanel('settings'); } }
+    ]);
+    menu.popup({ window: mainWindow });
+  });
+  ipcMain.handle('settings:set-sidebar-hidden', (_event, hidden) => setSidebarHidden(hidden));
+  ipcMain.handle('settings:set-sidebar-edge-width', (_event, width) => {
+    config.sidebarEdgeWidth = Math.max(2, Math.min(40, Number(width) || 16));
+    configStore.save(config);
+    return { ok: true, sidebarEdgeWidth: config.sidebarEdgeWidth };
+  });
+  ipcMain.handle('settings:set-corner-button', (_event, enabled) => {
+    config.cornerButton = Boolean(enabled);
+    configStore.save(config);
+    syncCornerButton();
+    return { ok: true, cornerButton: config.cornerButton };
+  });
+  // 仅恢复「界面」 tab 里的设置为默认,不动通用/网络/快捷键/云同步等。
+  ipcMain.handle('settings:reset-ui', () => {
+    const P = configStore.PROFILE_DEFAULTS;
+    const L = configStore.LOCAL_DEFAULTS;
+    config.theme = P.theme;
+    config.webTheme = P.webTheme;
+    config.accentColor = P.accentColor;
+    config.webDragStrip = P.webDragStrip;
+    config.webDragStripHeight = P.webDragStripHeight;
+    config.sidebarHidden = L.sidebarHidden;
+    config.sidebarEdgeWidth = L.sidebarEdgeWidth;
+    config.sidebarResizable = L.sidebarResizable;
+    config.sidebarWidth = L.sidebarWidth;
+    config.cornerButton = L.cornerButton;
+    configStore.save(config);
+    sync.schedulePush();
+    applyDragStripToAll();
+    broadcastTheme();
+    sendToSidebar('accent:update', { accentColor: config.accentColor });
+    setSidebarResizable(config.sidebarResizable);
+    setSidebarHidden(config.sidebarHidden);
+    layoutViews();
+    syncCornerButton();
+    setTitlebarMode(P.titlebarMode);
+    if (panelView && !panelView.webContents.isDestroyed()) {
+      panelView.webContents.send('sidebar:width', { width: currentSidebarWidth() });
+    }
+    return { ok: true };
+  });
+  ipcMain.on('site:zoom', (_event, direction) => {
+    if (activeSiteId) stepSiteZoom(activeSiteId, direction);
+  });
+  ipcMain.on('site:zoom-reset', () => {
+    if (activeSiteId) setSiteZoom(activeSiteId, 1);
+  });
+  ipcMain.on('site:zoom-wheel', (_event, { id, direction } = {}) => {
+    const now = Date.now();
+    if (now - lastWheelZoom < 80) return;
+    lastWheelZoom = now;
+    const target = id && siteById(id) ? id : activeSiteId;
+    if (target) stepSiteZoom(target, direction);
+  });
   ipcMain.on('titlebar:docked-drag-start', (_event, { screenX, screenY }) => {
     if (!mainWindow || mainWindow.isDestroyed() || dockedDrag) return;
     if (mainWindow.isMaximized()) return;
+    if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) return;
     const bounds = mainWindow.getBounds();
     const scaleFactor = screen.getDisplayMatching(bounds).scaleFactor || 1;
     dockedDrag = {
@@ -1221,15 +1609,20 @@ function setupIpc() {
       height: bounds.height,
       scaleFactor,
       timer: setInterval(() => {
-        if (!mainWindow || mainWindow.isDestroyed()) {
+        if (!mainWindow || mainWindow.isDestroyed() || !dockedDrag) {
           stopDockedDrag();
           return;
         }
         const point = screen.getCursorScreenPoint();
-        const nextX = Math.round((point.x - dockedDrag.offsetX) * scaleFactor) / scaleFactor;
-        const nextY = Math.round((point.y - dockedDrag.offsetY) * scaleFactor) / scaleFactor;
+        const sf = dockedDrag.scaleFactor || 1;
+        const nextX = Math.round((point.x - dockedDrag.offsetX) * sf) / sf;
+        const nextY = Math.round((point.y - dockedDrag.offsetY) * sf) / sf;
         const current = mainWindow.getBounds();
-        if (current.x !== nextX || current.y !== nextY || current.width !== dockedDrag.width || current.height !== dockedDrag.height) {
+        const moved = current.x !== Math.round(nextX) || current.y !== Math.round(nextY);
+        const drifted = current.width !== dockedDrag.width || current.height !== dockedDrag.height;
+        // Windows 无边框窗口被程序化移动时会逐帧撑大:setPosition(SWP_NOSIZE)不写尺寸,
+        // 撑大结果被保留并继续累积;这里每帧用拖动起始宽高显式写回 setBounds,把尺寸钉死。
+        if (moved || drifted) {
           mainWindow.setBounds({ x: nextX, y: nextY, width: dockedDrag.width, height: dockedDrag.height });
         }
       }, 16)
@@ -1277,6 +1670,13 @@ function setupIpc() {
     webTheme: config.webTheme || 'system',
     webDragStrip: Boolean(config.webDragStrip),
     webDragStripHeight: Number(config.webDragStripHeight) || 16,
+    sidebarHidden: Boolean(config.sidebarHidden),
+    sidebarWidth: currentSidebarWidth(),
+    sidebarEdgeWidth: Number(config.sidebarEdgeWidth) || 16,
+    sidebarResizable: Boolean(config.sidebarResizable),
+    cornerButton: Boolean(config.cornerButton),
+    startupMode: config.startupMode || 'last',
+    startupSiteId: config.startupSiteId || '',
     gpuEnabled: !forceSoftware
   }));
   ipcMain.handle('settings:set-titlebar-mode', (_event, mode) => setTitlebarMode(mode));
@@ -1303,6 +1703,13 @@ function setupIpc() {
     configStore.save(config);
     sync.schedulePush();
     return { ok: true, homeUrl: config.homeUrl };
+  });
+  ipcMain.handle('settings:set-startup', (_event, options = {}) => {
+    const allowed = ['home', 'last', 'blank', 'site'];
+    config.startupMode = allowed.includes(options.mode) ? options.mode : 'last';
+    config.startupSiteId = typeof options.siteId === 'string' ? options.siteId : '';
+    configStore.save(config);
+    return { ok: true, startupMode: config.startupMode, startupSiteId: config.startupSiteId };
   });
   ipcMain.handle('settings:set-accent', (_event, color) => {
     if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) {
@@ -1407,6 +1814,7 @@ function setupIpc() {
   ipcMain.handle('hotkeys:clear-all', () => {
     config.switcherHotkey = '';
     config.showAppHotkey = '';
+    config.sidebarHotkey = '';
     for (const key of Object.keys(config.siteHotkeys)) config.siteHotkeys[key] = '';
     registerShortcuts();
     configStore.save(config);
@@ -1835,6 +2243,7 @@ if (!gotLock) {
     if (config.titlebarMode === 'docked') ensureTitlebarWindow();
     createTray();
     registerShortcuts();
+    startEdgeWatch();
     app.on('activate', showMainWindow);
   });
   app.on('will-quit', () => globalShortcut.unregisterAll());

@@ -1,5 +1,6 @@
 let sites = [];
-let hotkeys = { switcher: '', showApp: '', sites: {} };
+let startupSiteId = '';
+let hotkeys = { switcher: '', showApp: '', sidebar: '', sites: {} };
 let editingSite = null;
 let pendingIcon = null;
 let addPendingIcon = null;
@@ -209,7 +210,7 @@ document.getElementById('hotkey-clear-all').addEventListener('click', async () =
 
 window.chatbox.onPanelShow(async (data) => {
   sites = data.sites || [];
-  hotkeys = data.hotkeys || { switcher: '', showApp: '', sites: {} };
+  hotkeys = data.hotkeys || { switcher: '', showApp: '', sidebar: '', sites: {} };
   document.querySelector('.card').classList.add('ready');
   const mode = ['import', 'site-config', 'site-add', 'downloads'].includes(data.mode) ? data.mode : 'settings';
   panelTitle.textContent = {
@@ -230,22 +231,7 @@ window.chatbox.onPanelShow(async (data) => {
   if (data.site) applySiteConfig(data.site);
   buildSiteHotkeyRows();
   fillHotkeyInputs();
-  window.chatbox.getSettings().then((settings) => {
-    setTitlebarModeUi(settings.titlebarMode);
-    setProxyUi(settings);
-    setAccentUi(settings.accentColor || '#ff5fa2');
-    setThemeUi(settings.theme || 'dark');
-    applyTheme(settings.theme);
-    setWebThemeUi(settings.webTheme || 'system');
-    document.getElementById('drag-strip').checked = Boolean(settings.webDragStrip);
-    const stripHeight = Number(settings.webDragStripHeight) || 16;
-    document.getElementById('drag-strip-height').value = stripHeight;
-    document.getElementById('drag-strip-height-value').textContent = `${stripHeight}px`;
-    document.getElementById('drag-strip-height-row').classList.toggle('hidden', !settings.webDragStrip);
-    document.getElementById('gpu-accel').checked = settings.gpuEnabled !== false;
-    document.getElementById('home-url').value = settings.homeUrl || '';
-    document.getElementById('version-text').textContent = `v${settings.version}`;
-  });
+  window.chatbox.getSettings().then(applySettingsUi);
   window.chatbox.getAbout().then((about) => {
     document.getElementById('auto-launch').checked = Boolean(about.autoLaunch);
     document.getElementById('user-data-path').textContent = about.userDataPath;
@@ -257,6 +243,35 @@ window.chatbox.onPanelShow(async (data) => {
   });
   selectSettingsTab('general');
 });
+
+function applySettingsUi(settings) {
+  setTitlebarModeUi(settings.titlebarMode);
+  setProxyUi(settings);
+  setAccentUi(settings.accentColor || '#ff5fa2');
+  setThemeUi(settings.theme || 'dark');
+  applyTheme(settings.theme);
+  setWebThemeUi(settings.webTheme || 'system');
+  document.getElementById('drag-strip').checked = Boolean(settings.webDragStrip);
+  const stripHeight = Number(settings.webDragStripHeight) || 16;
+  document.getElementById('drag-strip-height').value = stripHeight;
+  document.getElementById('drag-strip-height-value').textContent = `${stripHeight}px`;
+  document.getElementById('drag-strip-height-row').classList.toggle('hidden', !settings.webDragStrip);
+  const edgeWidth = Number(settings.sidebarEdgeWidth) || 16;
+  document.getElementById('sidebar-edge-width').value = edgeWidth;
+  document.getElementById('sidebar-edge-width-value').textContent = `${edgeWidth}px`;
+  document.getElementById('corner-button').checked = Boolean(settings.cornerButton);
+  document.getElementById('sidebar-hidden').checked = Boolean(settings.sidebarHidden);
+  document.getElementById('sidebar-resizable').checked = !settings.sidebarResizable;
+  const sidebarWidth = Number(settings.sidebarWidth) || 64;
+  document.getElementById('sidebar-width').value = sidebarWidth;
+  document.getElementById('sidebar-width-value').textContent = `${sidebarWidth}px`;
+  document.getElementById('gpu-accel').checked = settings.gpuEnabled !== false;
+  document.getElementById('home-url').value = settings.homeUrl || '';
+  startupSiteId = settings.startupSiteId || '';
+  buildStartupSiteOptions();
+  setStartupUi(settings.startupMode || 'last');
+  document.getElementById('version-text').textContent = `v${settings.version}`;
+}
 
 function setThemeUi(theme) {
   document.getElementById('theme-dark').classList.toggle('active', theme !== 'light');
@@ -292,6 +307,81 @@ document.getElementById('drag-strip-height').addEventListener('input', (event) =
 });
 document.getElementById('drag-strip-height').addEventListener('change', async (event) => {
   await window.chatbox.setDragStripHeight(Number(event.target.value));
+});
+
+document.getElementById('sidebar-edge-width').addEventListener('input', (event) => {
+  document.getElementById('sidebar-edge-width-value').textContent = `${event.target.value}px`;
+});
+document.getElementById('sidebar-edge-width').addEventListener('change', async (event) => {
+  await window.chatbox.setSidebarEdgeWidth(Number(event.target.value));
+});
+document.getElementById('corner-button').addEventListener('change', async (event) => {
+  await window.chatbox.setCornerButton(event.target.checked);
+});
+document.getElementById('sidebar-hidden').addEventListener('change', async (event) => {
+  await window.chatbox.setSidebarHidden(event.target.checked);
+});
+document.getElementById('sidebar-resizable').addEventListener('change', async (event) => {
+  await window.chatbox.setSidebarResizable(!event.target.checked);
+});
+document.getElementById('sidebar-width').addEventListener('input', (event) => {
+  document.getElementById('sidebar-width-value').textContent = `${event.target.value}px`;
+});
+document.getElementById('sidebar-width').addEventListener('change', async (event) => {
+  await window.chatbox.setSidebarWidth(Number(event.target.value));
+});
+window.chatbox.onSidebarWidth(({ width }) => {
+  document.getElementById('sidebar-width').value = width;
+  document.getElementById('sidebar-width-value').textContent = `${width}px`;
+});
+window.chatbox.onSidebarVisibility(({ hidden }) => {
+  document.getElementById('sidebar-hidden').checked = Boolean(hidden);
+});
+
+function buildStartupSiteOptions() {
+  const select = document.getElementById('startup-site-select');
+  const enabled = sites.filter((site) => site.enabled);
+  select.innerHTML = '';
+  for (const site of enabled) {
+    const option = document.createElement('option');
+    option.value = site.id;
+    option.textContent = site.name;
+    select.appendChild(option);
+  }
+  if (enabled.some((site) => site.id === startupSiteId)) {
+    select.value = startupSiteId;
+  } else if (enabled.length) {
+    startupSiteId = enabled[0].id;
+    select.value = startupSiteId;
+  }
+}
+
+function setStartupUi(mode) {
+  for (const value of ['last', 'home', 'blank', 'site']) {
+    document.getElementById(`startup-${value}`).classList.toggle('active', (mode || 'last') === value);
+  }
+  document.getElementById('startup-site-row').classList.toggle('hidden', mode !== 'site');
+}
+
+for (const mode of ['last', 'home', 'blank', 'site']) {
+  document.getElementById(`startup-${mode}`).addEventListener('click', async () => {
+    const result = await window.chatbox.setStartup(mode, startupSiteId);
+    startupSiteId = result.startupSiteId || startupSiteId;
+    setStartupUi(result.startupMode);
+  });
+}
+document.getElementById('startup-site-select').addEventListener('change', async (event) => {
+  startupSiteId = event.target.value;
+  const result = await window.chatbox.setStartup('site', startupSiteId);
+  setStartupUi(result.startupMode);
+});
+
+document.getElementById('reset-ui').addEventListener('click', async () => {
+  await window.chatbox.resetUi();
+  applySettingsUi(await window.chatbox.getSettings());
+  const status = document.getElementById('reset-ui-status');
+  status.className = 'status';
+  status.textContent = '已恢复界面默认设置。';
 });
 
 document.getElementById('gpu-accel').addEventListener('change', async (event) => {

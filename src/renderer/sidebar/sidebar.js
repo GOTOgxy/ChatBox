@@ -30,15 +30,20 @@ function render(list, activeId) {
     button.className = 'site-btn' + (site.id === activeId ? ' active' : '');
     if (!openedIds.has(site.id)) button.classList.add('closed');
     button.title = site.name;
+    button.innerHTML = '<span class="tile"><span class="badge"></span></span><span class="site-name"></span>';
+    const tile = button.querySelector('.tile');
+    tile.style.background = site.color;
     if (site.icon) {
-      button.classList.add('has-icon');
-      button.style.background = site.color;
-      if (nearWhite(site.color)) button.classList.add('light-tile');
-      button.innerHTML = `<img src="${site.icon}" alt="" /><span class="badge"></span>`;
+      tile.classList.add('has-icon');
+      if (nearWhite(site.color)) tile.classList.add('light-tile');
+      const img = document.createElement('img');
+      img.src = site.icon;
+      img.alt = '';
+      tile.insertBefore(img, tile.firstChild);
     } else {
-      button.style.background = site.color;
-      button.innerHTML = `<span>${site.letter}</span><span class="badge"></span>`;
+      tile.insertBefore(document.createTextNode(site.letter), tile.firstChild);
     }
+    button.querySelector('.site-name').textContent = site.name;
     button.addEventListener('click', () => window.chatbox.activate(site.id));
     button.addEventListener('contextmenu', (event) => {
       event.preventDefault();
@@ -120,10 +125,11 @@ function refreshTitles() {
   }
 }
 
-window.chatbox.onInit(({ sites: list, active, hotkeys: keys, opened, accentColor, theme }) => {
+window.chatbox.onInit(({ sites: list, active, hotkeys: keys, opened, accentColor, theme, sidebarResizable }) => {
   if (keys) hotkeys = keys;
   if (opened) openedIds = new Set(opened);
   if (accentColor) document.documentElement.style.setProperty('--accent', accentColor);
+  document.body.classList.toggle('can-resize', Boolean(sidebarResizable));
   applyTheme(theme);
   render(list, active);
 });
@@ -186,8 +192,28 @@ window.addEventListener('mousemove', (event) => {
 window.addEventListener('mouseup', () => {
   if (!logoPress) return;
   if (logoDragMoved) window.chatbox.dockedDragEnd();
-  else window.chatbox.toggleTitlebar();
+  else handleLogoClick();
   logoPress = null;
+});
+
+// 单击切换标题栏(延迟触发),双击最大化/还原;两者互不干扰。
+let logoClickTimer = null;
+function handleLogoClick() {
+  if (logoClickTimer) {
+    clearTimeout(logoClickTimer);
+    logoClickTimer = null;
+    window.chatbox.toggleMaximize();
+    return;
+  }
+  logoClickTimer = setTimeout(() => {
+    logoClickTimer = null;
+    window.chatbox.toggleTitlebar();
+  }, 250);
+}
+
+logoBtn.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  window.chatbox.logoContextMenu();
 });
 
 window.addEventListener('blur', () => {
@@ -218,3 +244,42 @@ window.chatbox.onDownloadsUpdate(({ downloads }) => {
   count.textContent = active > 0 ? String(active) : '';
   count.classList.toggle('show', active > 0);
 });
+
+// 侧边栏右缘拖拽调宽;宽度变化时切换紧凑/宽布局。
+const resizeHandle = document.getElementById('resize-handle');
+let sidebarResizing = false;
+
+window.chatbox.onSidebarResizable(({ enabled }) => {
+  document.body.classList.toggle('can-resize', Boolean(enabled));
+});
+
+function updateWidthClass() {
+  const w = window.innerWidth;
+  document.body.classList.toggle('wide', w >= 140);
+  // 窄栏区间图标随宽度连续缩放:64px→44px 图标,40px→28px 图标。
+  const tile = Math.max(28, Math.min(44, Math.round(28 + (Math.min(w, 64) - 40) * 2 / 3)));
+  const style = document.body.style;
+  style.setProperty('--tile', `${tile}px`);
+  style.setProperty('--logo', `${tile - 4}px`);
+  style.setProperty('--tile-img', `${Math.round(tile * 0.6)}px`);
+}
+window.addEventListener('resize', updateWidthClass);
+updateWidthClass();
+
+resizeHandle.addEventListener('mousedown', (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  sidebarResizing = true;
+  document.body.classList.add('resizing');
+  window.chatbox.sidebarResizeStart();
+});
+
+function endSidebarResize() {
+  if (!sidebarResizing) return;
+  sidebarResizing = false;
+  document.body.classList.remove('resizing');
+  window.chatbox.sidebarResizeEnd();
+}
+window.addEventListener('mouseup', endSidebarResize);
+window.addEventListener('blur', endSidebarResize);

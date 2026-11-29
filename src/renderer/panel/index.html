@@ -17,6 +17,7 @@
     <section id="settings-section">
       <div class="tabs" id="settings-tabs">
         <button class="tab-btn active" data-tab="general">通用</button>
+        <button class="tab-btn" data-tab="ui">界面</button>
         <button class="tab-btn" data-tab="hotkeys">快捷键</button>
         <button class="tab-btn" data-tab="network">网络</button>
         <button class="tab-btn" data-tab="sync">云同步</button>
@@ -24,14 +25,50 @@
       </div>
 
       <div class="tab-pane active" data-pane="general">
+        <div class="form-row">
+          <label class="form-label">主页地址</label>
+          <input id="home-url" class="form-input" placeholder="留空 = 当前站点首页" spellcheck="false" />
+          <button id="home-apply" class="btn">应用</button>
+        </div>
+        <p id="home-status" class="status"></p>
+        <div class="setting-row" title="上次=恢复退出前停留的 APP(退出前全关则为空白);主页=打开主页地址;指定=固定打开所选 APP。">
+          <span class="hotkey-label">启动时打开</span>
+          <div class="seg">
+            <button id="startup-last" class="seg-btn">上次</button>
+            <button id="startup-home" class="seg-btn">主页</button>
+            <button id="startup-blank" class="seg-btn">空白</button>
+            <button id="startup-site" class="seg-btn">指定</button>
+          </div>
+        </div>
+        <div class="setting-row hidden" id="startup-site-row">
+          <span class="hotkey-label">指定 APP</span>
+          <select id="startup-site-select" class="form-select"></select>
+        </div>
         <div class="setting-row">
+          <span class="hotkey-label">开机自启</span>
+          <label class="check-row"><input id="auto-launch" type="checkbox" /> 开机时静默启动到托盘</label>
+        </div>
+        <div class="setting-row">
+          <span class="hotkey-label">硬件加速</span>
+          <label class="check-row" title="黑屏时关闭,自动重启生效。"><input id="gpu-accel" type="checkbox" /> 启用 GPU 硬件加速</label>
+        </div>
+        <div class="section-divider">登录态</div>
+        <div class="setting-row" title="清除所有站点 Cookie / localStorage(含导入的登录态),不影响快捷键、图标、站点与软件设置。">
+          <span class="hotkey-label">全部登录态</span>
+          <button id="clear-all-login" class="btn ghost">清除全部登录态…</button>
+        </div>
+        <p id="clear-login-status" class="status"></p>
+      </div>
+
+      <div class="tab-pane" data-pane="ui">
+        <div class="setting-row" title="控制软件界面的深浅色。">
           <span class="hotkey-label">主题</span>
           <div class="seg">
             <button id="theme-dark" class="seg-btn">深色</button>
             <button id="theme-light" class="seg-btn">浅色</button>
           </div>
         </div>
-        <div class="setting-row">
+        <div class="setting-row" title="控制站点网页本身的深浅色,立即生效。">
           <span class="hotkey-label">网页主题</span>
           <div class="seg">
             <button id="web-theme-system" class="seg-btn">跟随系统</button>
@@ -39,7 +76,6 @@
             <button id="web-theme-light" class="seg-btn">浅色</button>
           </div>
         </div>
-        <p class="note">「主题」控制软件界面;「网页主题」控制站点网页本身的深浅色,立即生效。</p>
         <div class="setting-row">
           <span class="hotkey-label">标题栏样式</span>
           <div class="seg">
@@ -55,23 +91,10 @@
           <span class="hotkey-label"></span>
           <div id="accent-swatches" class="swatches"></div>
         </div>
-        <div class="form-row">
-          <label class="form-label">主页地址</label>
-          <input id="home-url" class="form-input" placeholder="留空 = 当前站点首页" spellcheck="false" />
-          <button id="home-apply" class="btn">应用</button>
-        </div>
-        <p id="home-status" class="status"></p>
-        <div class="setting-row">
-          <span class="hotkey-label">开机自启</span>
-          <label class="check-row"><input id="auto-launch" type="checkbox" /> 开机时静默启动到托盘</label>
-        </div>
-        <div class="setting-row">
-          <span class="hotkey-label">硬件加速</span>
-          <label class="check-row"><input id="gpu-accel" type="checkbox" /> 启用 GPU 硬件加速（黑屏时关闭，自动重启）</label>
-        </div>
+        <div class="section-divider">窗口交互</div>
         <div class="setting-row">
           <span class="hotkey-label">网页拖动</span>
-          <label class="check-row"><input id="drag-strip" type="checkbox" /> 网页顶部细条拖动窗口（按住即拖）</label>
+          <label class="check-row" title="按住网页顶部细条即可拖动窗口。"><input id="drag-strip" type="checkbox" /> 网页顶部细条拖动窗口</label>
         </div>
         <div class="setting-row" id="drag-strip-height-row">
           <span class="hotkey-label">拖动条高度</span>
@@ -80,17 +103,42 @@
             <span id="drag-strip-height-value" class="drag-height-value">16px</span>
           </div>
         </div>
-        <div class="section-divider">登录态</div>
-        <div class="setting-row">
-          <span class="hotkey-label">全部登录态</span>
-          <button id="clear-all-login" class="btn ghost">清除全部登录态…</button>
+        <div class="setting-row" title="收起后可用边缘悬停 / 标题栏按钮 / 快捷键唤出。">
+          <span class="hotkey-label">隐藏侧边栏</span>
+          <label class="check-row"><input id="sidebar-hidden" type="checkbox" /> 收起侧边栏</label>
         </div>
-        <p class="note">清除所有站点的 Cookie / localStorage(含导入的登录态),不影响快捷键、图标、站点配置与软件设置。</p>
-        <p id="clear-login-status" class="status"></p>
+        <div class="setting-row" title="勾选后锁定侧边栏右缘,不可拖动调宽;默认锁定。">
+          <span class="hotkey-label">锁定侧边栏</span>
+          <label class="check-row"><input id="sidebar-resizable" type="checkbox" /> 不可拖动右缘调宽</label>
+        </div>
+        <div class="setting-row">
+          <span class="hotkey-label">侧边栏宽度</span>
+          <div class="drag-height-control">
+            <input id="sidebar-width" type="range" min="40" max="300" step="1" />
+            <span id="sidebar-width-value" class="drag-height-value">64px</span>
+          </div>
+        </div>
+        <div class="setting-row" title="隐藏侧边栏后,鼠标贴窗口左缘该宽度内停留即浮出;小窗口难命中时可调宽。">
+          <span class="hotkey-label">侧边栏唤出区</span>
+          <div class="drag-height-control">
+            <input id="sidebar-edge-width" type="range" min="2" max="40" step="1" />
+            <span id="sidebar-edge-width-value" class="drag-height-value">16px</span>
+          </div>
+        </div>
+        <div class="setting-row" title="关闭时仅在侧边栏与标题栏都隐藏时兜底出现。">
+          <span class="hotkey-label">右下角设置按钮</span>
+          <label class="check-row"><input id="corner-button" type="checkbox" /> 常驻显示</label>
+        </div>
+        <div class="section-divider">恢复</div>
+        <div class="setting-row">
+          <span class="hotkey-label">界面设置</span>
+          <button id="reset-ui" class="btn ghost">恢复默认设置</button>
+        </div>
+        <p id="reset-ui-status" class="status"></p>
       </div>
 
       <div class="tab-pane" data-pane="network">
-        <div class="setting-row">
+        <div class="setting-row" title="系统代理=自动读取本机代理;直接连接=不使用代理;自定义=手动填写。">
           <span class="hotkey-label">代理模式</span>
           <div class="seg">
             <button id="proxy-system" class="seg-btn">系统代理</button>
@@ -98,7 +146,6 @@
             <button id="proxy-custom" class="seg-btn">自定义</button>
           </div>
         </div>
-        <p class="note">系统代理:自动读取本机系统代理设置,无需填写。直接连接:不使用任何代理。</p>
         <div id="proxy-custom-fields" class="hidden">
           <div class="form-row">
             <label class="form-label">类型</label>
@@ -131,7 +178,7 @@
       </div>
 
       <div class="tab-pane" data-pane="hotkeys">
-        <p class="note">点击输入框后按下组合键即可录制;Backspace/Delete 清除,Esc 取消。需包含修饰键(mac 为 Cmd/Ctrl,其他平台 Ctrl/Alt/Shift/Win)之一。</p>
+        <p class="note" title="需包含修饰键(mac 为 Cmd/Ctrl,其他平台 Ctrl/Alt/Shift/Win)之一。">点击输入框按下组合键即可录制;Backspace/Delete 清除,Esc 取消。</p>
         <div class="hotkey-row">
           <span class="hotkey-label">快捷切换面板</span>
           <input class="hotkey-input" data-kind="switcher" readonly />
@@ -139,6 +186,10 @@
         <div class="hotkey-row">
           <span class="hotkey-label">唤起主窗口</span>
           <input class="hotkey-input" data-kind="showApp" readonly />
+        </div>
+        <div class="hotkey-row">
+          <span class="hotkey-label">显示/隐藏侧边栏</span>
+          <input class="hotkey-input" data-kind="sidebar" readonly />
         </div>
         <div class="section-divider">各站点直达</div>
         <div id="site-hotkeys"></div>
@@ -149,7 +200,7 @@
       </div>
 
       <div class="tab-pane" data-pane="sync">
-        <p class="note">基于标准 WebDAV(坚果云 / NAS 等)。仅同步快捷键与站点名册;登录态与本机凭据永不上传。</p>
+        <p class="note" title="登录态与本机凭据永不上传。">标准 WebDAV(坚果云 / NAS)。仅同步快捷键与站点名册。</p>
         <div class="section-divider">连接配置</div>
         <div class="form-row">
           <label class="form-label">服务器</label>
@@ -173,11 +224,10 @@
           <span class="hotkey-label">启用同步</span>
           <label class="check-row"><input id="sync-enabled" type="checkbox" /> 允许手动上传 / 拉取</label>
         </div>
-        <p class="note">自动同步会在后台上传本机配置并拉取远端更新,可能覆盖云端或本机配置。建议先手动拉取 / 上传确认内容后再开启。</p>
         <div class="actions">
           <button id="sync-pull" class="btn primary">从云端拉取</button>
           <button id="sync-upload" class="btn ghost">上传到云端</button>
-          <label class="check-row sync-auto-inline"><input id="sync-auto" type="checkbox" /> 自动同步</label>
+          <label class="check-row sync-auto-inline" title="后台自动上传/拉取,可能覆盖云端或本机配置;建议先手动确认后再开启。"><input id="sync-auto" type="checkbox" /> 自动同步</label>
         </div>
         <p id="sync-status" class="status"></p>
       </div>
@@ -201,7 +251,7 @@
     </section>
 
     <section id="downloads-section" class="hidden">
-      <p class="note">网页内触发的下载会保存在系统「下载」文件夹。点击条目可打开文件。</p>
+      <p class="note">下载保存在系统「下载」文件夹,点击条目打开。</p>
       <div id="downloads-list"></div>
       <p id="downloads-empty" class="note">暂无下载任务。</p>
     </section>
@@ -237,7 +287,7 @@
       </div>
       <div class="form-row">
         <label class="form-label">链接打开</label>
-        <label class="check-row"><input id="cfg-open-in-app" type="checkbox" /> 新链接在本应用内打开(默认交给系统浏览器)</label>
+        <label class="check-row" title="默认交给系统浏览器。"><input id="cfg-open-in-app" type="checkbox" /> 新链接在本应用内打开</label>
       </div>
       <p id="cfg-status" class="status"></p>
       <div class="actions">
@@ -277,9 +327,9 @@
       </div>
       <div class="form-row">
         <label class="form-label">链接打开</label>
-        <label class="check-row"><input id="add-open-in-app" type="checkbox" /> 新链接在本应用内打开(默认交给系统浏览器)</label>
+        <label class="check-row" title="默认交给系统浏览器。"><input id="add-open-in-app" type="checkbox" /> 新链接在本应用内打开</label>
       </div>
-      <p class="note">不上传图标时会自动尝试从网站抓取;抓不到就用颜色+首字母。快捷键录制后随站点一起保存。</p>
+      <p class="note" title="快捷键录制后随站点一起保存。">未上传图标时自动抓取,失败则用颜色+首字母。</p>
       <p id="add-status" class="status"></p>
       <div class="actions">
         <button id="add-save" class="btn primary">添加</button>
@@ -293,7 +343,7 @@
         <li>点浏览器工具栏的扩展图标 → 「发送登录态到 ChatBox」。</li>
         <li>回到这里,点「导入」。</li>
       </ol>
-      <label class="check-row import-skip-row"><input id="import-skip-google" type="checkbox" checked /> 跳过 Google（Gemini 建议在应用内直接登录,导入反而易被风控拦截）</label>
+      <label class="check-row import-skip-row" title="Gemini 建议在应用内直接登录,导入反而易被风控拦截。"><input id="import-skip-google" type="checkbox" checked /> 跳过 Google</label>
       <div class="actions">
         <button id="open-ext" class="btn">打开扩展管理页</button>
         <button id="copy-path" class="btn">复制扩展路径</button>

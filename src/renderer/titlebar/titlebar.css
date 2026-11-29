@@ -19,7 +19,7 @@ html, body {
   background: var(--overlay);
   border-radius: 12px;
   box-shadow: 0 10px 32px var(--shadow);
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
 }
 
 .bar.docked {
@@ -64,6 +64,32 @@ html, body {
 }
 
 .nav-btn:hover { background: var(--bg-hover); color: var(--text); }
+.nav-btn.sidebar-off { color: #4d6bfe; }
+
+/* 标题栏按钮均为鼠标操作,去掉点击后残留的焦点高亮圈 */
+.nav-btn:focus, .nav-btn:focus-visible,
+.win-btn:focus, .win-btn:focus-visible,
+.zoom-value:focus, .zoom-value:focus-visible { outline: none; }
+
+.zoom-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+
+.zoom-value {
+  min-width: 42px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-mute);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.zoom-value:hover { background: var(--bg-hover); color: var(--text); }
 
 .url-wrap {
   flex: 1;

@@ -6,6 +6,8 @@ window.chatbox.onTitlebarShow((data) => {
   document.getElementById('bar').classList.toggle('docked', data.mode === 'docked');
   applyTheme(data.theme);
   urlInput.value = data.url || '';
+  setSidebarButton(data.sidebarHidden);
+  setZoomDisplay(data.zoom);
   document.body.dataset.ready = '1';
 });
 
@@ -32,6 +34,24 @@ document.getElementById('nav-forward').addEventListener('click', () => window.ch
 document.getElementById('nav-reload').addEventListener('click', () => window.chatbox.reload());
 document.getElementById('nav-home').addEventListener('click', () => window.chatbox.goHome());
 
+const sidebarToggleBtn = document.getElementById('sidebar-toggle');
+function setSidebarButton(hidden) {
+  sidebarToggleBtn.title = hidden ? '显示侧边栏' : '隐藏侧边栏';
+  sidebarToggleBtn.classList.toggle('sidebar-off', Boolean(hidden));
+}
+sidebarToggleBtn.addEventListener('click', () => window.chatbox.toggleSidebar());
+window.chatbox.onSidebarVisibility(({ hidden }) => setSidebarButton(hidden));
+
+document.getElementById('titlebar-settings').addEventListener('click', () => window.chatbox.openSettings());
+const zoomValueEl = document.getElementById('zoom-reset');
+function setZoomDisplay(zoom) {
+  zoomValueEl.textContent = `${Math.round((zoom || 1) * 100)}%`;
+}
+document.getElementById('zoom-in').addEventListener('click', () => window.chatbox.zoom('in'));
+document.getElementById('zoom-out').addEventListener('click', () => window.chatbox.zoom('out'));
+zoomValueEl.addEventListener('click', () => window.chatbox.zoomReset());
+window.chatbox.onZoom(({ zoom }) => setZoomDisplay(zoom));
+
 for (const suffix of ['r']) {
   document.getElementById(`win-min-${suffix}`).addEventListener('click', () => window.chatbox.minimize());
   document.getElementById(`win-max-${suffix}`).addEventListener('click', () => window.chatbox.toggleMaximize());
@@ -49,12 +69,20 @@ const barEl = document.getElementById('bar');
 let dockedDragging = false;
 
 barEl.addEventListener('mousedown', (event) => {
-  if (!barEl.classList.contains('docked')) return;
   if (event.button !== 0) return;
   if (event.target.closest('button, input')) return;
   dockedDragging = true;
   window.chatbox.dockedDragStart(event.screenX, event.screenY);
   event.preventDefault();
+});
+
+barEl.addEventListener('dblclick', (event) => {
+  if (event.target.closest('button, input')) return;
+  if (dockedDragging) {
+    dockedDragging = false;
+    window.chatbox.dockedDragEnd();
+  }
+  window.chatbox.toggleMaximize();
 });
 
 window.addEventListener('mouseup', () => {
