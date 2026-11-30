@@ -43,10 +43,12 @@ src/main/native-host.js    Native Messaging host 注册(Win 注册表 / mac・Li
 src/main/sites-store.js    站点名册持久化
 src/main/downloads.js      下载管理
 src/main/mechanisms/       登录态导入机制(图标拉取等)
-src/preload/               各窗口 preload(contextBridge API)
-src/renderer/              sidebar / panel / switcher / titlebar / common
+src/main/stealth-ext/      主世界指纹补丁扩展(manifest.json / stealth.js,由各站点会话加载)
+src/preload/               各窗口/视图 preload(含 site.js、corner.js 等 contextBridge API)
+src/renderer/              sidebar / panel / switcher / titlebar / corner / common(含 preset-icons.js)
 src/shared/sites.js        默认站点定义
-native-host/host.js        独立 Node 进程,收扩展消息写 cookie-import.json
+src/shared/ua-hints.js     纯函数 UA-CH(Sec-CH-UA*)请求头构建
+native-host/host.js        独立 Node 进程,处理 query-sites 与收扩展消息写 cookie-import.json
 extension/                 Chrome MV3 扩展(manifest 内置公钥固定 ID)
 assets/                    图标(程序化生成)、扩展私钥(gitignore)
 scripts/                   图标生成、crx 打包、checksums、发布

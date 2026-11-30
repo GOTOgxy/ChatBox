@@ -10,7 +10,7 @@ ChatBox 通过一个 Chrome 扩展 + Native Messaging(本机进程通信)把浏�
 
 ## 推荐方式:加载已解压的扩展
 
-1. 在 ChatBox 侧边栏底部点「导入」→「打开扩展管理页」。
+1. 在 ChatBox 侧边栏底部鼠标悬停齿轮图标,在向上展开的工具菜单里点「导入」→「打开扩展管理页」。
    - 这一步会自动注册 Native Messaging host(应用与扩展之间的本机通信桥),必须先做。
    - 面板里同时提供扩展目录路径的一键复制。
 2. 浏览器打开 `chrome://extensions`,右上角开启「开发者模式」。
@@ -23,9 +23,11 @@ ChatBox 通过一个 Chrome 扩展 + Native Messaging(本机进程通信)把浏�
 
 ## 导入登录态
 
-1. 确认浏览器里目标站点(ChatGPT / Gemini / 千问 / DeepSeek 等)已登录。
-2. 点工具栏里的 ChatBox Cookie Bridge 图标 →「发送登录态到 ChatBox」。
-3. 回到 ChatBox 导入面板点「导入」,各站点自动注入 Cookie 并刷新,同时把应用 UA 对齐为你浏览器的 UA。
+1. 确认浏览器里目标站点(ChatGPT / 千问 / DeepSeek 等)已登录。
+2. 点工具栏里的 ChatBox Cookie Bridge 图标 →「发送登录态到 ChatBox」(若部分站点当前未打开标签页导致 `localStorage` 未采集,可点「深度采集(后台打开各站点)」由后台短暂打开应用内已启用站点补采);发送后弹窗会提示是否检测到 Google 登录态(`Google 登录态:已检测到 ✓` 或未检测到提示)。
+3. 回到 ChatBox 导入面板点「导入」(面板默认勾选「跳过 Google」),各站点自动注入 Cookie / `localStorage` 并刷新,同时将应用 UA 对齐为你浏览器的 UA。
+
+> 💡 Gemini 建议直接在应用内登录:ChatBox 会在 `accounts.google.com` 登录页自动伪装 Firefox UA(移除 `Sec-CH-UA*` 请求头并隐藏 `navigator.userAgentData` / `window.chrome`)以绕过内嵌浏览器拦截;导入面板默认勾选「跳过 Google」,避免搬运 Chrome 的 Google 凭据触发风控。
 
 ## 常见问题
 
@@ -33,7 +35,7 @@ ChatBox 通过一个 Chrome 扩展 + Native Messaging(本机进程通信)把浏�
 |---|---|
 | crx 拖入被拦截 / 装完被禁用 | Chrome 商店外 crx 策略,改用「加载已解压」 |
 | 扩展点发送后应用收不到 | 没先点应用里的「打开扩展管理页」注册 host;或扩展 ID 不对(manifest 的 `key` 被改动) |
-| 导入后站点仍要登录 | 部分站点(尤其 Google)登录态绑定 UA / 设备指纹,应用已对齐 UA,仍失败可重试或换账号方式 |
+| 导入后站点仍要登录 | 部分站点未打开标签页时缺少 `localStorage`,可在扩展弹窗点「深度采集(后台打开各站点)」重试;Gemini 请保持「跳过 Google」并在应用内直接登录(已自动伪装 Firefox UA),若仍被拦截多半是出口 IP 被标记,换代理节点重试 |
 | 扩展目录找不到 | 以应用导入面板显示的路径为准;源码开发用仓库 `extension/` |
 
 ## 开发者:没有私钥怎么打包扩展?
