@@ -29,9 +29,10 @@ body {
 body::-webkit-scrollbar { width: 4px; }
 body::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 2px; }
 
-/* APP 过多时只滚图标列:box 图标 / 添加 / 底部工具保持钉住,不随滚动跑掉 */
+/* APP 过多时只滚图标列:box 图标 / 添加 / 底部工具保持钉住,不随滚动跑掉。
+   flex-shrink 允许列在溢出时收缩出滚动;空白余量留给 .spacer(拖动区/系统菜单)。 */
 #sites {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   width: 100%;
   overflow-y: auto;
@@ -101,7 +102,8 @@ body.wide .brand-divider { display: none; }
   -webkit-app-region: no-drag;
 }
 
-.spacer { display: none; }
+/* 图标列之外的空白:显式拖动区(长按拖窗 / 右键系统菜单) */
+.spacer { flex: 1; -webkit-app-region: drag; }
 
 .site-btn {
   position: relative;
@@ -371,3 +373,68 @@ body.wide .add-btn, body.wide .tool-btn, body.wide .hidden-toggle {
 }
 
 .downloads-count.show { display: flex; }
+
+/* 底部工具折叠:平时只露齿轮,悬停向上展开导入/下载(同右下角快捷竖条机制)。 */
+#tools-fold {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  -webkit-app-region: no-drag;
+}
+
+#tools-flyout {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 46px;
+  padding: 6px 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  z-index: 30;
+}
+
+#tools-fold.expanded #tools-flyout { display: flex; }
+
+/* 悬停桥:补上齿轮与竖条之间 6px 缝隙,鼠标上行途中不会路过"非悬停区"而收起 */
+#tools-fold.expanded::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  height: 7px;
+}
+
+#tools-flyout .tool-btn { width: 34px; height: 34px; border-radius: 10px; }
+
+#settings-btn { position: relative; }
+
+/* 折叠时下载计数挂到齿轮上,状态不丢;展开后看竖条里自己的角标 */
+#fold-count { display: none; }
+#tools-fold:not(.expanded) #fold-count.show { display: flex; }
+#settings-btn.downloading { color: var(--accent); }
+
+body.wide #tools-fold { align-items: stretch; width: 100%; }
+body.wide #tools-flyout {
+  left: 0;
+  right: 0;
+  transform: none;
+  width: auto;
+  padding: 6px;
+  align-items: stretch;
+}
+body.wide #tools-flyout .tool-btn {
+  width: 100%;
+  height: 40px;
+  justify-content: flex-start;
+  padding: 0 12px;
+  border-radius: 10px;
+}

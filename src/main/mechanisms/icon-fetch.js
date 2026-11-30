@@ -3,9 +3,13 @@ const registry = require('./index');
 function lockSvgLight(dataUrl) {
   if (!dataUrl.startsWith('data:image/svg+xml')) return dataUrl;
   try {
-    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
-    let svg = Buffer.from(base64, 'base64').toString('utf8');
-    svg = svg.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/gi, '');
+    const payload = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    // SVG data URL 有两种载荷:base64(抓取/上传)与百分号编码(预制图标)。
+    // 一律按 base64 解会把百分号编码解成乱码,图标直接碎掉。
+    const raw = dataUrl.includes(';base64,')
+      ? Buffer.from(payload, 'base64').toString('utf8')
+      : decodeURIComponent(payload);
+    const svg = raw.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/gi, '');
     return 'data:image/svg+xml;base64,' + Buffer.from(svg, 'utf8').toString('base64');
   } catch {
     return dataUrl;

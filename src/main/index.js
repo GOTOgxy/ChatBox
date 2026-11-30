@@ -67,19 +67,24 @@ const ROOT = path.join(__dirname, '..', '..');
 const APP_ICON_ICO = path.join(ROOT, 'assets', 'icon.ico');
 const APP_ICON_PNG = path.join(ROOT, 'assets', 'icon.png');
 
-app.setName('ChatBox');
+// 显式 --user-data-dir = 开发/隔离实例:换应用名与单例锁,避免与已安装本体互斥,
+// 且目录不被 ChatAI→ChatBox 迁移逻辑覆盖。
+const isolatedProfile = process.argv.some((arg) => arg.startsWith('--user-data-dir='));
+app.setName(isolatedProfile ? 'ChatBoxDev' : 'ChatBox');
 try {
   const appDataBase = app.getPath('appData');
   const newUserData = path.join(appDataBase, 'ChatBox');
   const oldUserData = path.join(appDataBase, 'ChatAI');
-  app.setPath('userData', newUserData);
-  if (fs.existsSync(oldUserData) && oldUserData !== newUserData) {
-    fs.mkdirSync(newUserData, { recursive: true });
-    for (const entry of fs.readdirSync(oldUserData)) {
-      const from = path.join(oldUserData, entry);
-      const to = path.join(newUserData, entry);
-      if (fs.existsSync(to)) continue;
-      fs.renameSync(from, to);
+  if (!isolatedProfile) {
+    app.setPath('userData', newUserData);
+    if (fs.existsSync(oldUserData) && oldUserData !== newUserData) {
+      fs.mkdirSync(newUserData, { recursive: true });
+      for (const entry of fs.readdirSync(oldUserData)) {
+        const from = path.join(oldUserData, entry);
+        const to = path.join(newUserData, entry);
+        if (fs.existsSync(to)) continue;
+        fs.renameSync(from, to);
+      }
     }
   }
 } catch {
@@ -100,6 +105,7 @@ let titlebarWindow = null;
 let titlebarView = null;
 let floatingTitlebarWidth = 0;
 let cornerView = null;
+let cornerExpandedHeight = 0;
 let dockedTitlebarVisible = true;
 let dockedDrag = null;
 let sidebarResize = null;
@@ -130,6 +136,7 @@ function persistSites() {
 
 function broadcastSites() {
   sendToSidebar('sites:update', { sites, active: activeSiteId, hotkeys: currentHotkeys(), opened: Array.from(siteViews.keys()) });
+  sendToCorner('corner:sites', cornerSitesPayload());
   if (switcherWindow && !switcherWindow.isDestroyed()) {
     const switcherView = switcherWindow.contentView.children[0];
     if (switcherView && !switcherView.webContents.isDestroyed()) {
@@ -718,6 +725,7 @@ function startEdgeWatch() {
 
 const CORNER_SIZE = 34;
 const CORNER_MARGIN = 14;
+const CORNER_STRIP_WIDTH = 46;
 
 function titlebarEffectivelyHidden() {
   if (config.titlebarMode === 'docked') return !dockedTitlebarVisible;
@@ -733,11 +741,15 @@ function cornerShouldShow() {
 function positionCornerButton() {
   if (!cornerView || cornerView.webContents.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
   const bounds = mainWindow.getContentBounds();
+  // 悬停展开时把视图向上长高,容纳 APP 竖条;右缘与底缘保持不动。
+  // 宽度恒定(竖条宽),悬停只长高:横杠按钮水平位置不随展开移动。
+  const width = CORNER_STRIP_WIDTH;
+  const height = Math.min(cornerExpandedHeight || CORNER_SIZE, Math.max(CORNER_SIZE, bounds.height - CORNER_MARGIN * 2));
   cornerView.setBounds({
-    x: Math.max(0, bounds.width - CORNER_SIZE - CORNER_MARGIN),
-    y: Math.max(0, bounds.height - CORNER_SIZE - CORNER_MARGIN),
-    width: CORNER_SIZE,
-    height: CORNER_SIZE
+    x: Math.max(0, bounds.width - width - CORNER_MARGIN),
+    y: Math.max(0, bounds.height - height - CORNER_MARGIN),
+    width,
+    height
   });
 }
 
@@ -765,7 +777,20 @@ function createCornerView() {
   cornerView.webContents.loadFile(path.join(ROOT, 'src', 'renderer', 'corner', 'index.html'));
   cornerView.webContents.on('did-finish-load', () => {
     cornerView.webContents.send('theme:update', { theme: config.theme || 'dark' });
+    cornerView.webContents.send('corner:sites', cornerSitesPayload());
   });
+}
+
+// 快捷入口竖条:只列侧边栏主列的 APP(启用且未收进盒子);仅跳转/完全隐藏都不出现。
+function cornerSitesPayload() {
+  return {
+    sites: enabledSites().filter((site) => site.inSidebar !== false).map((site) => ({ id: site.id, name: site.name, color: site.color, icon: site.icon, letter: site.letter })),
+    active: activeSiteId
+  };
+}
+
+function sendToCorner(channel, payload) {
+  if (cornerView && !cornerView.webContents.isDestroyed()) cornerView.webContents.send(channel, payload);
 }
 
 // 网页缩放:按站点隔离,持久化在本机 local.json(不同步)。
@@ -939,12 +964,6 @@ function buildMoveToSubmenu() {
 function activateSite(id, { focus = true, allowHidden = false } = {}) {
   const site = siteById(id);
   if (!site || (!site.enabled && !allowHidden)) return;
-  // 盒子里的仅跳转 APP 一旦被跳到(地址栏 / 盒子点击 / 快捷键),就跳回侧边栏主列。
-  if (site.enabled && site.inSidebar === false) {
-    site.inSidebar = true;
-    persistSites();
-    broadcastSites();
-  }
   if (!siteViews.has(id)) createSiteView(site);
   if (activeSiteId && activeSiteId !== id) {
     const previous = siteViews.get(activeSiteId);
@@ -963,6 +982,7 @@ function activateSite(id, { focus = true, allowHidden = false } = {}) {
   config.lastActive = id;
   configStore.save(config);
   sendToSidebar('site:active', { id });
+  sendToCorner('corner:active', { id });
   sendToSidebar('hotkeys:update', currentHotkeys());
   broadcastOpened();
   if (config.titlebarMode === 'docked') pushTitlebarState();
@@ -991,6 +1011,7 @@ function closeSiteView(id) {
     config.lastActive = '';
     configStore.save(config);
     sendToSidebar('site:active', { id: null });
+    sendToCorner('corner:active', { id: null });
     if (config.titlebarMode === 'docked') pushTitlebarState();
   }
   broadcastOpened();
@@ -1013,6 +1034,7 @@ function showBlank() {
   config.lastActive = '';
   configStore.save(config);
   sendToSidebar('site:active', { id: null });
+  sendToCorner('corner:active', { id: null });
   if (config.titlebarMode === 'docked') pushTitlebarState();
   broadcastOpened();
   layoutViews();
@@ -2226,119 +2248,24 @@ function setupIpc() {
     const view = siteViews.get(id);
     if (view) view.webContents.reload();
   });
-  ipcMain.on('site:context-menu', (_event, id) => {
-    const site = siteById(id);
-    if (!site) return;
-    const menu = Menu.buildFromTemplate([
-      {
-        label: '刷新',
-        click: () => {
-          const view = siteViews.get(id);
-          if (view) view.webContents.reload();
-        }
-      },
-      {
-        label: 'app首页',
-        click: () => resetSiteHome(id)
-      },
-      {
-        label: '关闭',
-        click: () => closeSiteView(id)
-      },
-      {
-        label: '收进盒子(仅跳转)',
-        click: () => {
-          const current = siteById(id);
-          if (!current) return;
-          current.inSidebar = false;
-          persistSites();
-          broadcastSites();
-        }
-      },
-      {
-        label: '在默认浏览器打开',
-        click: () => shell.openExternal(site.url)
-      },
-      {
-        label: '清除数据…',
-        click: () => confirmClearSiteData(id)
-      },
-      { type: 'separator' },
-      {
-        label: '配置…',
-        click: () => {
-          showMainWindow();
-          openPanel('site-config', { site });
-        }
-      },
-      { type: 'separator' },
-      {
-        label: '删除…',
-        click: () => confirmDeleteSite(id)
-      }
-    ]);
-    menu.popup({ window: mainWindow });
-  });
+  ipcMain.on('site:context-menu', (_event, id) => popupSiteMenu(id));
   ipcMain.on('site:close', (_event, id) => closeSiteView(id));
-  // 盒子里单击 = 跳转(完全隐藏的也允许显式点开);仅跳转的跳完自动回主列,见 activateSite。
+  // 盒子里单击 = 跳转(完全隐藏的也允许显式点开);仅跳转的跳完仍留在盒子里,恢复显示走右键。
   ipcMain.on('site:jump', (_event, id) => activateSite(id, { allowHidden: true }));
-  ipcMain.on('site:box-context-menu', (_event, id) => {
-    const site = siteById(id);
-    if (!site) return;
-    const fullyHidden = !site.enabled;
-    const menu = Menu.buildFromTemplate([
-      {
-        label: '恢复显示(放回侧边栏)',
-        click: () => {
-          const current = siteById(id);
-          if (!current) return;
-          current.enabled = true;
-          current.inSidebar = true;
-          persistSites();
-          registerShortcuts();
-          rebuildTrayMenu();
-          broadcastSites();
-          broadcastOpened();
-        }
-      },
-      {
-        label: fullyHidden ? '取消完全隐藏(变为仅跳转)' : '完全隐藏(不被跳转)',
-        click: () => {
-          const current = siteById(id);
-          if (!current) return;
-          current.enabled = !current.enabled;
-          if (!current.enabled) {
-            current.inSidebar = false;
-            closeSiteView(id);
-          }
-          persistSites();
-          registerShortcuts();
-          rebuildTrayMenu();
-          broadcastSites();
-          broadcastOpened();
-        }
-      },
-      { type: 'separator' },
-      {
-        label: '配置…',
-        click: () => {
-          showMainWindow();
-          openPanel('site-config', { site });
-        }
-      },
-      {
-        label: '删除…',
-        click: () => confirmDeleteSite(id)
-      }
-    ]);
-    menu.popup({ window: mainWindow });
-  });
+  ipcMain.on('site:box-context-menu', (_event, id) => popupSiteMenu(id));
   ipcMain.on('site:open-config', (_event, id) => {
     const site = siteById(id);
     if (!site) return;
     showMainWindow();
     openPanel('site-config', { site });
   });
+  // 右下角快捷入口:悬停展开竖条 / 竖条内进 APP / 竖条内开关侧边栏。
+  ipcMain.on('corner:hover', (_event, payload) => {
+    cornerExpandedHeight = payload && payload.expanded ? Math.max(0, Number(payload.height) || 0) : 0;
+    positionCornerButton();
+  });
+  ipcMain.on('corner:activate', (_event, id) => activateSite(id));
+  ipcMain.on('corner:toggle-sidebar', () => setSidebarHidden(!config.sidebarHidden));
   ipcMain.handle('sites:get-all', () => sites);
   ipcMain.handle('sites:fetch-icon', async (_event, id) => {
     const site = siteById(id);
@@ -2497,10 +2424,86 @@ function setupIpc() {
   ipcMain.handle('sites:delete', (_event, id) => confirmDeleteSite(id));
 }
 
+// 侧边栏 / 盒子 / 右下角快捷竖条共用同一份右键菜单:结构一致,只有收纳相关项随状态变化。
+function siteMenuTemplate(site) {
+  const boxed = !site.enabled || site.inSidebar === false;
+  const fullyHidden = !site.enabled;
+  const restoreVisible = () => {
+    const current = siteById(site.id);
+    if (!current) return;
+    current.enabled = true;
+    current.inSidebar = true;
+    persistSites();
+    registerShortcuts();
+    rebuildTrayMenu();
+    broadcastSites();
+    broadcastOpened();
+  };
+  const toggleFullyHidden = () => {
+    const current = siteById(site.id);
+    if (!current) return;
+    current.enabled = !current.enabled;
+    if (!current.enabled) {
+      current.inSidebar = false;
+      closeSiteView(site.id);
+    }
+    persistSites();
+    registerShortcuts();
+    rebuildTrayMenu();
+    broadcastSites();
+    broadcastOpened();
+  };
+  return [
+    {
+      label: '刷新',
+      click: () => {
+        const view = siteViews.get(site.id);
+        if (view) view.webContents.reload();
+      }
+    },
+    { label: 'app首页', click: () => resetSiteHome(site.id) },
+    { label: '关闭', click: () => closeSiteView(site.id) },
+    boxed
+      ? { label: '恢复显示(放回侧边栏)', click: restoreVisible }
+      : {
+          label: '收进盒子(仅跳转)',
+          click: () => {
+            const current = siteById(site.id);
+            if (!current) return;
+            current.inSidebar = false;
+            persistSites();
+            broadcastSites();
+          }
+        },
+    ...(boxed
+      ? [{ label: fullyHidden ? '取消完全隐藏(变为仅跳转)' : '完全隐藏(不被跳转)', click: toggleFullyHidden }]
+      : []),
+    { label: '在默认浏览器打开', click: () => shell.openExternal(site.url) },
+    { label: '清除数据…', click: () => confirmClearSiteData(site.id) },
+    { type: 'separator' },
+    {
+      label: '配置…',
+      click: () => {
+        showMainWindow();
+        openPanel('site-config', { site });
+      }
+    },
+    { type: 'separator' },
+    { label: '删除…', click: () => confirmDeleteSite(site.id) }
+  ];
+}
+
+function popupSiteMenu(id) {
+  const site = siteById(id);
+  if (!site) return;
+  Menu.buildFromTemplate(siteMenuTemplate(site)).popup({ window: mainWindow });
+}
+
 function resetSiteHome(id) {
   const wasActive = activeSiteId === id;
   closeSiteView(id);
-  if (wasActive) activateSite(id);
+  // 菜单里显式操作,完全隐藏的 APP 也允许重开(同盒内单击)。
+  if (wasActive) activateSite(id, { allowHidden: true });
 }
 
 async function confirmClearSiteData(id) {

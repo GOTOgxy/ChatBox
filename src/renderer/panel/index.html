@@ -82,6 +82,13 @@
             <button id="mode-docked" class="seg-btn">顶部固定</button>
           </div>
         </div>
+        <div class="setting-row" title="收起后可用边缘悬停 / 标题栏按钮 / 快捷键 / 右下角快捷入口唤出。">
+          <span class="hotkey-label">侧边栏</span>
+          <div class="seg">
+            <button id="sidebar-show" class="seg-btn">显示</button>
+            <button id="sidebar-hide" class="seg-btn">隐藏</button>
+          </div>
+        </div>
         <div class="setting-row">
           <span class="hotkey-label">指示条颜色</span>
           <input id="accent-color" type="color" class="form-color" value="#ff5fa2" title="自定义颜色" />
@@ -104,10 +111,6 @@
             <span id="drag-strip-height-value" class="drag-height-value">16px</span>
           </div>
         </div>
-        <div class="setting-row" title="收起后可用边缘悬停 / 标题栏按钮 / 快捷键唤出。">
-          <span class="hotkey-label">隐藏侧边栏</span>
-          <label class="check-row"><input id="sidebar-hidden" type="checkbox" /></label>
-        </div>
         <div class="setting-row" title="勾选后锁定侧边栏右缘,不可拖动调宽;默认锁定。">
           <span class="hotkey-label">锁定侧边栏</span>
           <label class="check-row"><input id="sidebar-resizable" type="checkbox" /></label>
@@ -126,8 +129,8 @@
             <span id="sidebar-edge-width-value" class="drag-height-value">16px</span>
           </div>
         </div>
-        <div class="setting-row" title="关闭时仅在侧边栏与标题栏都隐藏时兜底出现。">
-          <span class="hotkey-label">右下角设置按钮</span>
+        <div class="setting-row" title="三条横杠的快捷入口:悬停向上展开 APP 竖条(点击进 APP),竖条底部为设置与侧边栏开关;单击横杠直接打开设置。关闭时仅在侧边栏与标题栏都隐藏时兜底出现。">
+          <span class="hotkey-label">右下角快捷入口</span>
           <label class="check-row"><input id="corner-button" type="checkbox" /></label>
         </div>
         <div class="setting-row" title="box 图标(左上角)双击动作:默认关闭 UI 窗口(进托盘),可改最大化/还原或最小化(任务栏)。">
@@ -284,6 +287,10 @@
         </div>
       </div>
       <div class="form-row">
+        <label class="form-label">预制</label>
+        <div id="cfg-presets" class="preset-grid" title="点选一个预制图标;换颜色时线条自动适配深浅。"></div>
+      </div>
+      <div class="form-row">
         <label class="form-label">颜色</label>
         <div class="color-picker">
           <div id="cfg-swatches" class="swatches"></div>
@@ -300,7 +307,7 @@
       </div>
       <div class="form-row">
         <label class="form-label">侧边栏</label>
-        <label class="check-row" title="关闭后收进侧边栏底部的盒子(仅跳转):地址栏命中、默认 APP、快捷键照常可用,被跳到后自动放回侧边栏。要完全隐藏(不被跳转)请在盒子里右键设置。"><input id="cfg-in-sidebar" type="checkbox" /> 在侧边栏显示图标</label>
+        <label class="check-row" title="关闭后收进侧边栏底部的盒子(仅跳转):地址栏命中、默认 APP、快捷键照常可用;被跳到后仍留在盒子里,恢复显示走盒内右键。要完全隐藏(不被跳转)请在盒子里右键设置。"><input id="cfg-in-sidebar" type="checkbox" /> 在侧边栏显示图标</label>
       </div>
       <p id="cfg-status" class="status"></p>
       <div class="actions">
@@ -335,6 +342,10 @@
         </div>
       </div>
       <div class="form-row">
+        <label class="form-label">预制</label>
+        <div id="add-presets" class="preset-grid" title="点选一个预制图标;换颜色时线条自动适配深浅。"></div>
+      </div>
+      <div class="form-row">
         <label class="form-label">快捷键</label>
         <input id="add-hotkey" class="hotkey-input" data-kind="new-site" readonly />
       </div>
@@ -366,6 +377,7 @@
     </section>
   </div>
   <script src="../common/theme.js"></script>
+  <script src="../common/preset-icons.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>

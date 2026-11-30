@@ -8,7 +8,77 @@ html, body {
   overflow: hidden;
 }
 
-#corner-settings {
+body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* 悬停展开的 APP 竖条:图标列 + 设置 / 侧边栏开关 */
+#corner-strip {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 46px;
+  padding: 8px 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px var(--shadow);
+}
+
+#corner-strip.expanded { display: flex; }
+
+#corner-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 5px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+#corner-apps::-webkit-scrollbar { display: none; }
+
+.corner-tile {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.corner-tile.light { color: #1c1d22; }
+.corner-tile img { width: 22px; height: 22px; border-radius: 6px; pointer-events: none; }
+.corner-tile.active { box-shadow: 0 0 0 2px var(--accent); }
+
+.corner-sep { width: 24px; height: 1px; background: var(--border); }
+
+.corner-tool {
+  width: 34px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-mute);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.corner-tool:hover { background: var(--bg-hover); color: var(--text); }
+
+#corner-btn {
   width: 34px;
   height: 34px;
   border-radius: 10px;
@@ -24,4 +94,4 @@ html, body {
   transition: opacity 0.15s, color 0.15s;
 }
 
-#corner-settings:hover { opacity: 1; color: var(--text); }
+#corner-btn:hover { opacity: 1; color: var(--text); }

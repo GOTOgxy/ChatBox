@@ -6,6 +6,8 @@ let editingSite = null;
 let pendingIcon = null;
 let addPendingIcon = null;
 let addHotkeyValue = '';
+let cfgPresetKey = null;
+let addPresetKey = null;
 
 const IS_MAC = /mac/i.test(navigator.platform);
 
@@ -25,6 +27,7 @@ function buildSwatches(containerId, inputId) {
     swatch.addEventListener('click', () => {
       input.value = color;
       markSelectedSwatch(containerId, color);
+      input.dispatchEvent(new Event('input'));
     });
     container.appendChild(swatch);
   }
@@ -254,7 +257,7 @@ function applySettingsUi(settings) {
   document.getElementById('sidebar-edge-width-value').textContent = `${edgeWidth}px`;
   document.getElementById('corner-button').checked = Boolean(settings.cornerButton);
   setLogoDoubleClickUi(settings.logoDoubleClick || 'close');
-  document.getElementById('sidebar-hidden').checked = Boolean(settings.sidebarHidden);
+  setSidebarHiddenUi(Boolean(settings.sidebarHidden));
   document.getElementById('sidebar-resizable').checked = !settings.sidebarResizable;
   const sidebarWidth = Number(settings.sidebarWidth) || 64;
   document.getElementById('sidebar-width').value = sidebarWidth;
@@ -271,6 +274,18 @@ function applySettingsUi(settings) {
 function setThemeUi(theme) {
   document.getElementById('theme-dark').classList.toggle('active', theme !== 'light');
   document.getElementById('theme-light').classList.toggle('active', theme === 'light');
+}
+
+function setSidebarHiddenUi(hidden) {
+  document.getElementById('sidebar-show').classList.toggle('active', !hidden);
+  document.getElementById('sidebar-hide').classList.toggle('active', hidden);
+}
+
+for (const [buttonId, hidden] of [['sidebar-show', false], ['sidebar-hide', true]]) {
+  document.getElementById(buttonId).addEventListener('click', async () => {
+    await window.chatbox.setSidebarHidden(hidden);
+    setSidebarHiddenUi(hidden);
+  });
 }
 
 for (const [buttonId, theme] of [['theme-dark', 'dark'], ['theme-light', 'light']]) {
@@ -313,9 +328,6 @@ document.getElementById('sidebar-edge-width').addEventListener('change', async (
 document.getElementById('corner-button').addEventListener('change', async (event) => {
   await window.chatbox.setCornerButton(event.target.checked);
 });
-document.getElementById('sidebar-hidden').addEventListener('change', async (event) => {
-  await window.chatbox.setSidebarHidden(event.target.checked);
-});
 document.getElementById('sidebar-resizable').addEventListener('change', async (event) => {
   await window.chatbox.setSidebarResizable(!event.target.checked);
 });
@@ -330,7 +342,7 @@ window.chatbox.onSidebarWidth(({ width }) => {
   document.getElementById('sidebar-width-value').textContent = `${width}px`;
 });
 window.chatbox.onSidebarVisibility(({ hidden }) => {
-  document.getElementById('sidebar-hidden').checked = Boolean(hidden);
+  setSidebarHiddenUi(Boolean(hidden));
 });
 window.chatbox.onTitlebarMode(({ mode }) => setTitlebarModeUi(mode));
 
@@ -501,7 +513,9 @@ function applySiteConfig(site) {
   document.getElementById('cfg-open-in-app').checked = site.openInApp === true;
   document.getElementById('cfg-in-sidebar').checked = site.inSidebar !== false;
   bindHotkeyInputs();
+  cfgPresetKey = matchPresetIcon(site.icon);
   renderIconPreview();
+  renderPresetGrid('cfg-presets', site.color, cfgPresetKey);
   document.getElementById('cfg-status').textContent = '';
 }
 
@@ -512,7 +526,8 @@ function renderIconPreview() {
   const icon = pendingIcon !== null ? pendingIcon : (editingSite ? editingSite.icon : '');
   if (icon) {
     preview.innerHTML = `<img src="${icon}" alt="" />`;
-    preview.style.background = '#ffffff';
+    // 预制图标是线条图:预览底跟当前颜色(同侧边栏效果);上传图片保持白底。
+    preview.style.background = cfgPresetKey ? document.getElementById('cfg-color').value : '#ffffff';
   } else {
     preview.innerHTML = editingSite ? editingSite.letter : '?';
     preview.style.background = editingSite ? editingSite.color : '#4d6bfe';
@@ -523,7 +538,9 @@ document.getElementById('cfg-upload').addEventListener('click', async () => {
   const result = await window.chatbox.pickIcon();
   if (result.ok) {
     pendingIcon = result.icon;
+    cfgPresetKey = null;
     renderIconPreview();
+    renderPresetGrid('cfg-presets', document.getElementById('cfg-color').value, null);
   } else if (result.error === 'too-large') {
     document.getElementById('cfg-status').className = 'status error';
     document.getElementById('cfg-status').textContent = '图片太大(上限 512KB)。';
@@ -532,7 +549,9 @@ document.getElementById('cfg-upload').addEventListener('click', async () => {
 
 document.getElementById('cfg-clear-icon').addEventListener('click', () => {
   pendingIcon = '';
+  cfgPresetKey = null;
   renderIconPreview();
+  renderPresetGrid('cfg-presets', document.getElementById('cfg-color').value, null);
 });
 
 document.getElementById('cfg-fetch').addEventListener('click', async () => {
@@ -544,12 +563,68 @@ document.getElementById('cfg-fetch').addEventListener('click', async () => {
   if (result.ok) {
     pendingIcon = result.icon;
     editingSite.icon = result.icon;
+    cfgPresetKey = null;
     renderIconPreview();
+    renderPresetGrid('cfg-presets', document.getElementById('cfg-color').value, null);
     statusEl.textContent = '已拉取,点「保存」生效。';
   } else {
     statusEl.className = 'status error';
     statusEl.textContent = '拉取失败,可手动上传。';
   }
+});
+
+function renderPresetGrid(containerId, color, selectedKey) {
+  const container = document.getElementById(containerId);
+  container.innerHTML = '';
+  for (const preset of PRESET_ICONS) {
+    const tile = document.createElement('button');
+    tile.className = 'preset-tile' + (preset.key === selectedKey ? ' selected' : '');
+    tile.dataset.key = preset.key;
+    tile.title = preset.name;
+    tile.style.background = color;
+    const img = document.createElement('img');
+    img.src = presetIconUrl(preset.key, color);
+    img.alt = '';
+    tile.appendChild(img);
+    container.appendChild(tile);
+  }
+}
+
+document.getElementById('cfg-presets').addEventListener('click', (event) => {
+  const tile = event.target.closest('.preset-tile');
+  if (!tile || !editingSite) return;
+  cfgPresetKey = tile.dataset.key;
+  pendingIcon = presetIconUrl(cfgPresetKey, document.getElementById('cfg-color').value);
+  renderIconPreview();
+  renderPresetGrid('cfg-presets', document.getElementById('cfg-color').value, cfgPresetKey);
+});
+
+document.getElementById('add-presets').addEventListener('click', (event) => {
+  const tile = event.target.closest('.preset-tile');
+  if (!tile) return;
+  addPresetKey = tile.dataset.key;
+  addPendingIcon = presetIconUrl(addPresetKey, document.getElementById('add-color').value);
+  renderAddIconPreview();
+  renderPresetGrid('add-presets', document.getElementById('add-color').value, addPresetKey);
+});
+
+// 换颜色时预制图标跟着重新生成(深/浅线条),所见即所得。
+document.getElementById('cfg-color').addEventListener('input', () => {
+  const color = document.getElementById('cfg-color').value;
+  if (cfgPresetKey) {
+    pendingIcon = presetIconUrl(cfgPresetKey, color);
+    renderIconPreview();
+  }
+  renderPresetGrid('cfg-presets', color, cfgPresetKey);
+});
+
+document.getElementById('add-color').addEventListener('input', () => {
+  const color = document.getElementById('add-color').value;
+  if (addPresetKey) {
+    addPendingIcon = presetIconUrl(addPresetKey, color);
+    renderAddIconPreview();
+  }
+  renderPresetGrid('add-presets', color, addPresetKey);
 });
 
 document.getElementById('cfg-save').addEventListener('click', async () => {
@@ -567,9 +642,11 @@ document.getElementById('cfg-save').addEventListener('click', async () => {
   if (result.ok) {
     editingSite = result.site;
     pendingIcon = null;
+    cfgPresetKey = matchPresetIcon(editingSite.icon);
     statusEl.className = 'status';
     statusEl.textContent = '已保存。';
     renderIconPreview();
+    renderPresetGrid('cfg-presets', editingSite.color, cfgPresetKey);
   } else {
     statusEl.className = 'status error';
     statusEl.textContent = `保存失败: ${result.error}`;
@@ -612,7 +689,9 @@ document.getElementById('add-save').addEventListener('click', async () => {
     document.getElementById('add-name').value = '';
     document.getElementById('add-url').value = '';
     addPendingIcon = null;
+    addPresetKey = null;
     addHotkeyValue = '';
+    renderPresetGrid('add-presets', document.getElementById('add-color').value, null);
     document.getElementById('add-hotkey').value = displayAccel('');
     document.getElementById('add-open-in-app').checked = false;
     renderAddIconPreview();
@@ -637,7 +716,7 @@ function renderAddIconPreview() {
   const preview = document.getElementById('add-icon-preview');
   if (addPendingIcon) {
     preview.innerHTML = `<img src="${addPendingIcon}" alt="" />`;
-    preview.style.background = '#ffffff';
+    preview.style.background = addPresetKey ? document.getElementById('add-color').value : '#ffffff';
   } else {
     const name = document.getElementById('add-name').value.trim();
     preview.innerHTML = name ? name.charAt(0).toUpperCase() : '?';
@@ -650,7 +729,9 @@ document.getElementById('add-upload').addEventListener('click', async () => {
   const statusEl = document.getElementById('add-status');
   if (result.ok) {
     addPendingIcon = result.icon;
+    addPresetKey = null;
     renderAddIconPreview();
+    renderPresetGrid('add-presets', document.getElementById('add-color').value, null);
   } else if (result.error === 'too-large') {
     statusEl.className = 'status error';
     statusEl.textContent = '图片太大(上限 512KB)。';
@@ -671,11 +752,15 @@ document.getElementById('add-clear-icon').addEventListener('click', async () => 
   const result = await window.chatbox.previewIcon(url);
   if (result.ok) {
     addPendingIcon = result.icon;
+    addPresetKey = null;
     renderAddIconPreview();
+    renderPresetGrid('add-presets', document.getElementById('add-color').value, null);
     statusEl.textContent = '已抓取图标。';
   } else {
     addPendingIcon = null;
+    addPresetKey = null;
     renderAddIconPreview();
+    renderPresetGrid('add-presets', document.getElementById('add-color').value, null);
     statusEl.className = 'status error';
     statusEl.textContent = '没抓到图标,添加后将用颜色+首字母。';
   }
@@ -685,6 +770,7 @@ document.getElementById('add-name').addEventListener('input', renderAddIconPrevi
 document.getElementById('add-color').addEventListener('input', renderAddIconPreview);
 bindHotkeyInputs();
 renderAddIconPreview();
+renderPresetGrid('add-presets', document.getElementById('add-color').value, null);
 
 let proxyType = 'http';
 

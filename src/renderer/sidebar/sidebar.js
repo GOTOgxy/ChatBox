@@ -86,7 +86,7 @@ function render(list, activeId) {
   renderHiddenList();
 }
 
-// 盒子:收纳所有不在主列的 APP。两种属性 —— 仅跳转(默认,可被地址栏命中,跳完回主列)
+// 盒子:收纳所有不在主列的 APP。两种属性 —— 仅跳转(默认,可被地址栏命中)
 // 与完全隐藏(右键设置,不被跳转);单击都是跳转,恢复/设置走右键。
 function renderHiddenList() {
   const holder = document.getElementById('hidden-sites');
@@ -104,7 +104,7 @@ function renderHiddenList() {
     button.style.background = site.color;
     button.title = fullyHidden
       ? `${site.name}(完全隐藏:单击跳转 · 右键恢复/设置)`
-      : `${site.name}(仅跳转:单击跳转并放回侧边栏 · 右键设置)`;
+      : `${site.name}(仅跳转:单击跳转 · 右键恢复/设置)`;
     if (site.icon) {
       button.classList.add('has-icon');
       button.style.background = site.color;
@@ -255,6 +255,18 @@ document.getElementById('downloads-btn').addEventListener('click', () => {
   window.chatbox.openPanel('downloads');
 });
 
+// 悬停齿轮向上展开导入/下载;竖条是 fold 的子节点,移进去不会触发 mouseleave。
+// 收起留 150ms 宽限:掠过缝隙/圆角边缘再回来时不闪断。
+const toolsFold = document.getElementById('tools-fold');
+let foldTimer = 0;
+toolsFold.addEventListener('mouseenter', () => {
+  clearTimeout(foldTimer);
+  toolsFold.classList.add('expanded');
+});
+toolsFold.addEventListener('mouseleave', () => {
+  foldTimer = setTimeout(() => toolsFold.classList.remove('expanded'), 150);
+});
+
 window.chatbox.onDownloadsUpdate(({ downloads }) => {
   const active = downloads.filter((item) => item.state === 'progressing').length;
   const btn = document.getElementById('downloads-btn');
@@ -263,6 +275,10 @@ window.chatbox.onDownloadsUpdate(({ downloads }) => {
   btn.classList.toggle('downloading', active > 0);
   count.textContent = active > 0 ? String(active) : '';
   count.classList.toggle('show', active > 0);
+  const foldCount = document.getElementById('fold-count');
+  foldCount.textContent = count.textContent;
+  foldCount.classList.toggle('show', active > 0);
+  document.getElementById('settings-btn').classList.toggle('downloading', active > 0);
 });
 
 // 侧边栏右缘拖拽调宽;宽度变化时切换紧凑/宽布局。

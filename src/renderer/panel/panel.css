@@ -429,6 +429,32 @@ html, body {
   object-fit: contain;
 }
 
+.preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+}
+
+.preset-tile {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--card-border);
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.preset-tile img { width: 19px; height: 19px; pointer-events: none; }
+
+.preset-tile.selected {
+  border-color: var(--text);
+  box-shadow: 0 0 0 1px #4d6bfe;
+}
+
 .btn.ghost { border-color: transparent; background: transparent; color: var(--text-mute); }
 
 .download-item {
