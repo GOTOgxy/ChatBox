@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
 const {
   app,
   BaseWindow,
@@ -16,6 +17,7 @@ const {
   screen,
   dialog
 } = require('electron');
+const uaHints = require('../shared/ua-hints');
 const configStore = require('./config');
 const sitesStore = require('./sites-store');
 const nativeHost = require('./native-host');
@@ -138,8 +140,10 @@ function broadcastSites() {
 
 function chromeUserAgent() {
   const engineChrome = process.versions.chrome || '140.0.0.0';
-  if (config.userAgent) return String(config.userAgent).replace(/Chrome\/[\d.]+/, `Chrome/${engineChrome}`);
   const chromeMajor = engineChrome.split('.')[0];
+  // 自定义 UA 也统一为真实 Chrome 形态:UA 里只出现 major.0.0.0(UA Reduction 政策),
+  // 完整 build 号只经由高熵 client hints 暴露(见 chromeClientHints),两处不混用。
+  if (config.userAgent) return String(config.userAgent).replace(/Chrome\/[\d.]+/, `Chrome/${chromeMajor}.0.0.0`);
   const platform =
     process.platform === 'win32'
       ? 'Windows NT 10.0; Win64; x64'
@@ -219,50 +223,137 @@ function attachProxyAuth() {
   }
 }
 
-function chromeClientHints(ua) {
-  const match = /Chrome\/([\d.]+)/.exec(ua || '');
-  if (!match) return null;
-  const major = match[1].split('.')[0];
-  const full = /^\d+\.0\.0\.0$/.test(match[1]) ? (process.versions.chrome || match[1]) : match[1];
-  const platform = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
-  return {
-    'Sec-CH-UA': `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="99"`,
-    'Sec-CH-UA-Full-Version-List': `"Google Chrome";v="${full}", "Chromium";v="${full}", "Not_A Brand";v="99.0.0.0"`,
-    'Sec-CH-UA-Full-Version': `"${full}"`,
-    'Sec-CH-UA-Mobile': '?0',
-    'Sec-CH-UA-Platform': `"${platform}"`,
-    'Sec-CH-UA-Arch': `"${process.arch === 'arm64' ? 'arm' : 'x86'}"`,
-    'Sec-CH-UA-Bitness': '"64"',
-    'Sec-CH-UA-Model': '""'
-  };
+// 引擎 UA-CH 元数据快照:启动早期用隐藏探针页读一次。Electron 自身的品牌列表
+// (GNAP 品牌 + Chromium + 真实 build 号 + 平台信息)是货真价实的 Chromium 140 值。
+// 请求头原样以此为底(不再补 "Google Chrome"),页面 JS 也不覆写 userAgentData,
+// 两头天然一致、零篡改;Electron 大版本升级(GNAP 轮转变化)后自动跟随。
+let engineUAData = null;
+
+async function probeEngineUAData() {
+  // navigator.userAgentData 只在安全上下文存在(data: URL 读不到),这里起一个
+  // 仅本机可达、用完即关的一次性 http 服务作为探针页。
+  let server = null;
+  let probe = null;
+  try {
+    server = http.createServer((_request, response) => {
+      response.setHeader('content-type', 'text/html');
+      response.end('<title>ua-probe</title>');
+    });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    // 项目惯例只有 BaseWindow+WebContentsView:探针用游离视图(不挂任何窗口)即可跑 JS
+    probe = new WebContentsView({
+      webPreferences: { sandbox: true, partition: 'persist:ua-probe' }
+    });
+    // 探针页是本机回环地址,显式直连,避免系统代理劫持 localhost 导致读不到引擎值
+    await session.fromPartition('persist:ua-probe').setProxy({ mode: 'direct' });
+    // 探针只用于取更精确的引擎真值;任何异常/超时都不阻塞启动,回退值顶上
+    const read = (async () => {
+      await probe.webContents.loadURL(`http://127.0.0.1:${server.address().port}/`);
+      return probe.webContents.executeJavaScript(`(async () => {
+        try {
+          const d = navigator.userAgentData;
+          if (!d) return null;
+          const hev = await d.getHighEntropyValues(['platformVersion','architecture','model','uaFullVersion','fullVersionList','bitness']);
+          return {
+            brands: d.brands || [], fullVersionList: hev.fullVersionList || [],
+            platform: d.platform || '', mobile: Boolean(d.mobile),
+            platformVersion: hev.platformVersion || '', architecture: hev.architecture || '',
+            bitness: hev.bitness || '', model: hev.model || '', uaFullVersion: hev.uaFullVersion || ''
+          };
+        } catch (e) { return null; }
+      })()`);
+    })();
+    engineUAData = await Promise.race([read, new Promise((resolve) => setTimeout(() => resolve(null), 6000))]);
+    console.log('[ua] engine UA-CH:', engineUAData ? '探针 OK ' + JSON.stringify(engineUAData.brands) : '探针失败/超时,使用回退值');
+    // 同页顺带自检 WebGPU/Turnstile 关注特征:真实浏览器有 adapter,null 会被风控重点扣分
+    try {
+      const gpu = await probe.webContents.executeJavaScript(`(async () => {
+        const r = {};
+        try { const a = await navigator.gpu.requestAdapter(); r.adapter = a ? 'OK' : 'null'; } catch (e) { r.adapter = 'err'; }
+        try {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl2');
+          const ex = gl && gl.getExtension('WEBGL_debug_renderer_info');
+          r.webgl = ex ? String(gl.getParameter(ex.UNMASKED_RENDERER_WEBGL)).slice(0, 90) : (gl ? 'masked' : 'none');
+        } catch (e) {}
+        return JSON.stringify(r);
+      })()`);
+      console.log('[ua] selfcheck:', gpu);
+    } catch (e) {}
+  } catch (e) {
+    console.log('[ua] probe error:', (e && e.message) || e);
+  } finally {
+    if (probe) probe.webContents.close();
+    if (server) server.close();
+  }
+}
+
+function engineUADataForHints() {
+  if (engineUAData) return engineUAData;
+  // 探针未就绪/失败:先用按当前引擎实测的回退值顶上(不拖慢启动),稍后重试一次
+  if (!engineUADataRetry) {
+    engineUADataRetry = true;
+    setTimeout(() => { probeEngineUAData(); }, 30000);
+  }
+  return uaHints.fallbackEngineUAData();
+}
+let engineUADataRetry = false;
+
+function chromeClientHints() {
+  // 保险丝:hints 构造绝不允许把异常抛进 webRequest 回调(会炸掉全站请求并弹主进程错误框)
+  try {
+    return uaHints.buildHints(engineUADataForHints());
+  } catch (e) {
+    console.error('[ua] buildHints failed:', e && e.message);
+    return {
+      'Sec-CH-UA': '"Chromium";v="' + String(process.versions.chrome || '140').split('.')[0] + '"',
+      'Sec-CH-UA-Mobile': '?0',
+      'Sec-CH-UA-Platform': '"Windows"'
+    };
+  }
 }
 
 function attachClientHints(ses) {
   if (ses.__chatboxClientHints) return;
   ses.__chatboxClientHints = true;
   ses.webRequest.onBeforeSendHeaders({ urls: ['*://*/*'] }, (details, callback) => {
-    const headers = { ...details.requestHeaders };
-    let host = '';
-    try { host = new URL(details.url).hostname; } catch (e) {}
-    // Google 登录页伪装 Firefox:Firefox 不发送 Chromium client hints,
-    // Google 据此跳过对 Chrome/Electron 内嵌环境的深度校验。
-    if (/(^|\.)accounts\.google\.com$/.test(host)) {
-      for (const key of Object.keys(headers)) {
-        const lower = key.toLowerCase();
-        if (lower.startsWith('sec-ch-ua') || lower === 'user-agent') delete headers[key];
+    let headers;
+    try {
+      headers = { ...details.requestHeaders };
+      let host = '';
+      try { host = new URL(details.url).hostname; } catch (e) {}
+      // Google 登录页伪装 Firefox:Firefox 不发送 Chromium client hints,
+      // Google 据此跳过对 Chrome/Electron 内嵌环境的深度校验。
+      if (/(^|\.)accounts\.google\.com$/.test(host)) {
+        for (const key of Object.keys(headers)) {
+          const lower = key.toLowerCase();
+          if (lower.startsWith('sec-ch-ua') || lower === 'user-agent') delete headers[key];
+        }
+        headers['User-Agent'] = firefoxUserAgent();
+        return callback({ requestHeaders: headers });
       }
-      headers['User-Agent'] = firefoxUserAgent();
-      return callback({ requestHeaders: headers });
-    }
-    const hints = chromeClientHints(chromeUserAgent());
-    if (!hints) return callback({});
-    for (const [name, value] of Object.entries(hints)) {
+      // 站点可能自行带上了引擎原始 hints,按大小写不敏感先删后写,保证覆盖唯一
+      const hints = chromeClientHints();
+      const hintNames = new Set(Object.keys(hints).map((name) => name.toLowerCase()));
       for (const key of Object.keys(headers)) {
-        if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+        if (hintNames.has(key.toLowerCase())) delete headers[key];
       }
-      headers[name] = value;
+      for (const [name, value] of Object.entries(hints)) headers[name] = value;
+      // OOPIF(挑战 iframe)的请求头也会落到 Electron 默认 UA;统一改写成纯 Chrome,
+      // 与 stealth.js 逐 frame 清洗后的 navigator.userAgent 保持一致,避免头/JS 矛盾。
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'user-agent') delete headers[key];
+      }
+      headers['User-Agent'] = chromeUserAgent();
+      callback({ requestHeaders: headers });
+    } catch (e) {
+      // 任何意外都放行原请求,绝不阻断页面加载
+      console.error('[ua] client-hints hook failed:', e && e.message);
+      callback({});
     }
-    callback({ requestHeaders: headers });
   });
 }
 
@@ -307,25 +398,41 @@ function isGoogleSite(site) {
   });
 }
 
-function attachStealth(partition, site) {
-  if (!isGoogleSite(site) || partition.__chatboxStealth) return;
-  partition.__chatboxStealth = true;
+// 主世界补丁:必须走 MAIN world 注入。registerPreloadScript 的预加载脚本运行在
+// 隔离世界,对页面主世界不可见(实测 navigator.plugins 等改动页面脚本完全读不到),
+// 因此 stealth.js 打包为 stealth-ext 扩展(content_scripts world=MAIN),
+// 每个站点会话 loadExtension 一次;document_start、全 frame(含挑战 iframe)、不受页面 CSP 限制。
+// 注意:Chrome 分支刻意不做指纹覆写(裸引擎已原生一致),只兜底 languages / Firefox 伪装。
+function stealthExtDir() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'stealth-ext')
+    : path.join(__dirname, 'stealth-ext');
+}
+
+function attachStealth(ses) {
+  if (ses.__chatboxStealth) return;
+  ses.__chatboxStealth = true;
   try {
-    partition.registerPreloadScript({ filePath: path.join(__dirname, 'stealth.js'), type: 'frame' });
-  } catch (e) {}
+    ses.loadExtension(stealthExtDir())
+      .catch((e) => console.log('[ua] stealth-ext load failed:', (e && e.message) || e));
+  } catch (e) {
+    console.log('[ua] stealth-ext load threw:', (e && e.message) || e);
+  }
 }
 
 let stealthSourceCache = null;
 function stealthSource() {
   if (stealthSourceCache === null) {
-    try { stealthSourceCache = fs.readFileSync(path.join(__dirname, 'stealth.js'), 'utf8'); }
+    try { stealthSourceCache = fs.readFileSync(path.join(stealthExtDir(), 'stealth.js'), 'utf8'); }
     catch (e) { stealthSourceCache = ''; }
   }
   return stealthSourceCache;
 }
 
-function applyStealthLate(view, site) {
-  if (!isGoogleSite(site) || view.webContents.isDestroyed()) return;
+// 兜底:扩展装载是异步的,若站点首屏导航早于装载完成,该文档没赶上 document_start,
+// 这里用主世界 executeJavaScript 补打一次(后续文档由扩展在 document_start 覆盖)。
+function applyStealthLate(view) {
+  if (view.webContents.isDestroyed()) return;
   const code = stealthSource();
   if (code) view.webContents.executeJavaScript(code, true).catch(() => {});
 }
@@ -334,7 +441,7 @@ function createSiteView(site) {
   const partition = siteSession(site);
   partition.setUserAgent(chromeUserAgent());
   attachClientHints(partition);
-  attachStealth(partition, site);
+  attachStealth(partition);
   if (config.proxyMode === 'custom' && config.proxyRules) {
     partition.setProxy({ mode: 'fixed_servers', proxyRules: effectiveProxyRules() }).catch(() => {});
   } else if (config.proxyMode === 'direct') {
@@ -353,6 +460,10 @@ function createSiteView(site) {
     }
   });
   view.setBackgroundColor('#ffffff');
+  // 主 frame UA 再保一道。跨站 OOPIF(挑战 iframe)拿不到 session/webContents 级覆盖,
+  // 仍会落到 Electron 默认 UA —— 那部分由 stealth.js 在 MAIN world 逐 frame 清洗,
+  // 并由 attachClientHints 统一改写请求头 User-Agent,保证 JS 与请求头两头一致。
+  view.webContents.setUserAgent(chromeUserAgent());
   view.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) {
       const current = siteById(site.id);
@@ -374,7 +485,7 @@ function createSiteView(site) {
     const current = siteById(site.id);
     if (current && !current.icon) tryFetchFavicon(site.id);
     applyDragStripToView(view);
-    applyStealthLate(view, site);
+    applyStealthLate(view);
     view.webContents.setZoomFactor(getSiteZoom(site.id));
   });
   view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -1533,7 +1644,7 @@ async function importCookies(skipGoogle) {
       return view;
     },
     setUserAgent: (userAgent) => {
-      const aligned = String(userAgent).replace(/Chrome\/[\d.]+/, `Chrome/${process.versions.chrome || '140.0.0.0'}`);
+      const aligned = String(userAgent).replace(/Chrome\/[\d.]+/, `Chrome/${String(process.versions.chrome || '140.0.0.0').split('.')[0]}.0.0.0`);
       config.userAgent = aligned;
       configStore.save(config);
       for (const site of enabledSites()) siteSession(site).setUserAgent(aligned);
@@ -1706,6 +1817,13 @@ function setupIpc() {
   });
   ipcMain.on('site:zoom-reset', () => {
     if (activeSiteId) setSiteZoom(activeSiteId, 1);
+  });
+  ipcMain.on('site:devtools', (_event, { id } = {}) => {
+    const target = id && siteById(id) ? id : activeSiteId;
+    const view = siteViews.get(target);
+    if (!view || view.webContents.isDestroyed()) return;
+    if (view.webContents.isDevToolsOpened()) view.webContents.closeDevTools();
+    else view.webContents.openDevTools({ mode: 'detach' });
   });
   ipcMain.on('site:zoom-wheel', (_event, { id, direction } = {}) => {
     const now = Date.now();
@@ -2296,9 +2414,20 @@ if (!gotLock) {
     }
     showMainWindow();
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     config = configStore.load();
     sites = sitesStore.load();
+    // GPU 进程崩溃会让 WebGPU/WebGL 特征退化(浏览器风控站会判定异常),留痕便于诊断
+    app.on('child-process-gone', (_event, details) => {
+      if (details && details.type === 'GPU') {
+        console.log('[gpu] GPU 子进程退出:', details.reason, 'code', details.exitCode);
+      }
+    });
+    // 站点网络层 hints 与请求头一致性的事实来源;必须在建窗前拿到(失败走实测回退)
+    await probeEngineUAData();
+    console.log('[ua] Sec-CH-UA:', uaHints.buildHints(engineUADataForHints())['Sec-CH-UA']);
+    // 主世界补丁扩展预热:loadExtension 是异步的,尽量先于站点首帧导航就绪
+    for (const site of enabledSites()) attachStealth(siteSession(site));
     // 副屏物理拔出/接入、分辨率或 DPI 变化时,把本体搬回可见屏并强制重绘(缓解黑屏)。
     screen.on('display-removed', handleDisplayChange);
     screen.on('display-added', handleDisplayChange);

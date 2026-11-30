@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "ChatBox Stealth",
+  "version": "1.0.0",
+  "description": "主世界指纹一致性补丁(由 ChatBox 在各站点会话内部加载,不对外)",
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["stealth.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

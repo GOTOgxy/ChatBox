@@ -11,3 +11,11 @@ window.addEventListener('wheel', (event) => {
   event.stopPropagation();
   ipcRenderer.send('site:zoom-wheel', { id: siteId, direction: event.deltaY < 0 ? 'in' : 'out' });
 }, { passive: false, capture: true });
+
+// F12 开/关本页 DevTools(独立窗口,不动无边框主窗布局)
+window.addEventListener('keydown', (event) => {
+  if (event.key !== 'F12') return;
+  event.preventDefault();
+  event.stopPropagation();
+  ipcRenderer.send('site:devtools', { id: siteId });
+}, { capture: true });
