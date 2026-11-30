@@ -30,6 +30,7 @@ function normalizeSite(site) {
     letter: site.letter || String(site.name || hostname || '?').charAt(0).toUpperCase(),
     icon: site.icon || '',
     enabled: site.enabled !== false,
+    inSidebar: site.inSidebar !== false,
     openInApp: site.openInApp === true
   };
 }

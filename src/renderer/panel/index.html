@@ -17,7 +17,8 @@
     <section id="settings-section">
       <div class="tabs" id="settings-tabs">
         <button class="tab-btn active" data-tab="general">通用</button>
-        <button class="tab-btn" data-tab="ui">界面</button>
+        <button class="tab-btn" data-tab="ui">UI</button>
+        <button class="tab-btn" data-tab="interaction">交互</button>
         <button class="tab-btn" data-tab="hotkeys">快捷键</button>
         <button class="tab-btn" data-tab="network">网络</button>
         <button class="tab-btn" data-tab="sync">云同步</button>
@@ -25,17 +26,15 @@
       </div>
 
       <div class="tab-pane active" data-pane="general">
-        <div class="form-row">
-          <label class="form-label">主页地址</label>
-          <input id="home-url" class="form-input" placeholder="留空 = 当前站点首页" spellcheck="false" />
-          <button id="home-apply" class="btn">应用</button>
+        <div class="setting-row" title="标题栏「默认 APP」按钮、以及「启动时打开 → 默认 APP」都跳到它;未注册任何 APP 时只有空白。">
+          <span class="hotkey-label">默认 APP</span>
+          <select id="default-app-select" class="form-select"></select>
         </div>
-        <p id="home-status" class="status"></p>
-        <div class="setting-row" title="上次=恢复退出前停留的 APP(退出前全关则为空白);主页=打开主页地址;指定=固定打开所选 APP。">
+        <div class="setting-row" title="上次=恢复退出前停留的 APP(退出前全关则为空白);默认 APP=打开上面指定的默认 APP;指定=固定打开所选 APP。">
           <span class="hotkey-label">启动时打开</span>
           <div class="seg">
             <button id="startup-last" class="seg-btn">上次</button>
-            <button id="startup-home" class="seg-btn">主页</button>
+            <button id="startup-default" class="seg-btn">默认 APP</button>
             <button id="startup-blank" class="seg-btn">空白</button>
             <button id="startup-site" class="seg-btn">指定</button>
           </div>
@@ -91,13 +90,15 @@
           <span class="hotkey-label"></span>
           <div id="accent-swatches" class="swatches"></div>
         </div>
-        <div class="section-divider">窗口交互</div>
+      </div>
+
+      <div class="tab-pane" data-pane="interaction">
         <div class="setting-row">
-          <span class="hotkey-label">网页拖动</span>
-          <label class="check-row" title="按住网页顶部细条即可拖动窗口。"><input id="drag-strip" type="checkbox" /></label>
+          <span class="hotkey-label">透明触控区</span>
+          <label class="check-row" title="网页顶部的透明触控区(透明区):按住即可拖动窗口。"><input id="drag-strip" type="checkbox" /></label>
         </div>
         <div class="setting-row" id="drag-strip-height-row">
-          <span class="hotkey-label">拖动条高度</span>
+          <span class="hotkey-label">透明区高度</span>
           <div class="drag-height-control">
             <input id="drag-strip-height" type="range" min="4" max="60" step="2" />
             <span id="drag-strip-height-value" class="drag-height-value">16px</span>
@@ -129,9 +130,17 @@
           <span class="hotkey-label">右下角设置按钮</span>
           <label class="check-row"><input id="corner-button" type="checkbox" /></label>
         </div>
+        <div class="setting-row" title="box 图标(左上角)双击动作:默认关闭 UI 窗口(进托盘),可改最大化/还原或最小化(任务栏)。">
+          <span class="hotkey-label">box 图标双击</span>
+          <div class="seg">
+            <button id="logo-dbl-close" class="seg-btn">关闭窗口</button>
+            <button id="logo-dbl-maximize" class="seg-btn">最大化/还原</button>
+            <button id="logo-dbl-minimize" class="seg-btn">最小化</button>
+          </div>
+        </div>
         <div class="section-divider">恢复</div>
         <div class="setting-row">
-          <span class="hotkey-label">界面设置</span>
+          <span class="hotkey-label">界面/交互</span>
           <button id="reset-ui" class="btn ghost">恢复默认设置</button>
         </div>
         <p id="reset-ui-status" class="status"></p>
@@ -289,10 +298,14 @@
         <label class="form-label">链接打开</label>
         <label class="check-row" title="默认交给系统浏览器。"><input id="cfg-open-in-app" type="checkbox" /> 新链接在本应用内打开</label>
       </div>
+      <div class="form-row">
+        <label class="form-label">侧边栏</label>
+        <label class="check-row" title="关闭后收进侧边栏底部的盒子(仅跳转):地址栏命中、默认 APP、快捷键照常可用,被跳到后自动放回侧边栏。要完全隐藏(不被跳转)请在盒子里右键设置。"><input id="cfg-in-sidebar" type="checkbox" /> 在侧边栏显示图标</label>
+      </div>
       <p id="cfg-status" class="status"></p>
       <div class="actions">
         <button id="cfg-save" class="btn primary">保存</button>
-        <button id="cfg-disable" class="btn">隐藏此站点</button>
+        <button id="cfg-disable" class="btn">收进盒子(仅跳转)</button>
         <button id="cfg-delete" class="btn danger">删除…</button>
       </div>
     </section>

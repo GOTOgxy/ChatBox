@@ -16,7 +16,7 @@ function serializeCHUAList(list) {
 }
 
 // 引擎元数据不可用时的回退值(按 Electron 38 / Chromium 140 实测值;升级 Electron
-// 大版本后用 scripts/ua-metadata-probe.js 重新核对这两行)
+// 大版本后需重新核对这两行,以启动探针实测的引擎真值为准)
 function fallbackEngineUAData() {
   const os = require('os');
   const major = String(process.versions.chrome || '140').split('.')[0];

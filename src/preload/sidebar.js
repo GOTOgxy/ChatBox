@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('chatbox', {
   openPanel: (mode) => ipcRenderer.send('panel:open', mode),
   toggleTitlebar: () => ipcRenderer.send('titlebar:toggle'),
   logoContextMenu: () => ipcRenderer.send('sidebar:logo-context-menu'),
+  logoDoubleClick: () => ipcRenderer.send('sidebar:logo-double-click'),
   sidebarResizeStart: () => ipcRenderer.send('sidebar:resize-start'),
   sidebarResizeEnd: () => ipcRenderer.send('sidebar:resize-end'),
   onSidebarResizable: (callback) => ipcRenderer.on('sidebar:resizable', (_event, data) => callback(data)),
@@ -27,5 +28,6 @@ contextBridge.exposeInMainWorld('chatbox', {
   contextMenu: (id) => ipcRenderer.send('site:context-menu', id),
   reorderSites: (orderedIds) => ipcRenderer.invoke('sites:reorder', orderedIds),
   openSiteConfig: (id) => ipcRenderer.send('site:open-config', id),
-  restoreSite: (id) => ipcRenderer.send('site:restore', id)
+  jumpSite: (id) => ipcRenderer.send('site:jump', id),
+  boxContextMenu: (id) => ipcRenderer.send('site:box-context-menu', id)
 });

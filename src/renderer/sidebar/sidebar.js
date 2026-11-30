@@ -25,7 +25,7 @@ function render(list, activeId) {
   sites = list;
   sitesEl.innerHTML = '';
   buttons.clear();
-  list.filter((site) => site.enabled).forEach((site, index) => {
+  list.filter((site) => site.enabled && site.inSidebar !== false).forEach((site, index) => {
     const button = document.createElement('button');
     button.className = 'site-btn' + (site.id === activeId ? ' active' : '');
     if (!openedIds.has(site.id)) button.classList.add('closed');
@@ -86,19 +86,25 @@ function render(list, activeId) {
   renderHiddenList();
 }
 
+// 盒子:收纳所有不在主列的 APP。两种属性 —— 仅跳转(默认,可被地址栏命中,跳完回主列)
+// 与完全隐藏(右键设置,不被跳转);单击都是跳转,恢复/设置走右键。
 function renderHiddenList() {
   const holder = document.getElementById('hidden-sites');
-  const hidden = sites.filter((site) => !site.enabled);
+  const boxed = sites.filter((site) => !site.enabled || site.inSidebar === false);
   holder.innerHTML = '';
   const toggle = document.getElementById('hidden-toggle');
-  toggle.style.display = hidden.length > 0 ? 'flex' : 'none';
-  document.getElementById('hidden-count').textContent = String(hidden.length);
-  if (hidden.length === 0) holder.classList.remove('expanded');
-  for (const site of hidden) {
+  toggle.style.display = boxed.length > 0 ? 'flex' : 'none';
+  document.getElementById('hidden-count').textContent = String(boxed.length);
+  if (boxed.length === 0) holder.classList.remove('expanded');
+  for (const site of boxed) {
+    const fullyHidden = !site.enabled;
     const button = document.createElement('button');
-    button.className = 'site-btn hidden-site';
+    button.className = 'site-btn hidden-site' + (fullyHidden ? ' fully' : '');
+    button.dataset.id = site.id;
     button.style.background = site.color;
-    button.title = `${site.name}(已隐藏,点击恢复显示)`;
+    button.title = fullyHidden
+      ? `${site.name}(完全隐藏:单击跳转 · 右键恢复/设置)`
+      : `${site.name}(仅跳转:单击跳转并放回侧边栏 · 右键设置)`;
     if (site.icon) {
       button.classList.add('has-icon');
       button.style.background = site.color;
@@ -107,17 +113,31 @@ function renderHiddenList() {
     } else {
       button.innerHTML = `<span>${site.letter}</span>`;
     }
-    button.addEventListener('click', () => window.chatbox.restoreSite(site.id));
+    button.addEventListener('click', () => window.chatbox.jumpSite(site.id));
+    button.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      window.chatbox.boxContextMenu(site.id);
+    });
     holder.appendChild(button);
   }
 }
+
+// 滚轮减速:原生一格滚太多,按 0.4 倍细滚;滚动条隐藏但保留滚动能力。
+function fineWheel(el) {
+  el.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    el.scrollTop += Math.max(-44, Math.min(44, event.deltaY * 0.4));
+  }, { passive: false });
+}
+fineWheel(sitesEl);
+fineWheel(document.getElementById('hidden-sites'));
 
 document.getElementById('hidden-toggle').addEventListener('click', () => {
   document.getElementById('hidden-sites').classList.toggle('expanded');
 });
 
 function refreshTitles() {
-  for (const site of sites.filter((item) => item.enabled)) {
+  for (const site of sites.filter((item) => item.enabled && item.inSidebar !== false)) {
     const button = buttons.get(site.id);
     if (button) {
       button.title = `${site.name} (${displayAccel(hotkeys.sites[site.id])})`;
@@ -196,13 +216,13 @@ window.addEventListener('mouseup', () => {
   logoPress = null;
 });
 
-// 单击切换标题栏(延迟触发),双击最大化/还原;两者互不干扰。
+// 单击切换标题栏(延迟触发),双击执行设置里的动作(默认关闭/可改最大化);两者互不干扰。
 let logoClickTimer = null;
 function handleLogoClick() {
   if (logoClickTimer) {
     clearTimeout(logoClickTimer);
     logoClickTimer = null;
-    window.chatbox.toggleMaximize();
+    window.chatbox.logoDoubleClick();
     return;
   }
   logoClickTimer = setTimeout(() => {

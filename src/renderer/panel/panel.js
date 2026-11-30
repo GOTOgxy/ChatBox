@@ -1,5 +1,6 @@
 let sites = [];
 let startupSiteId = '';
+let defaultAppId = '';
 let hotkeys = { switcher: '', showApp: '', sidebar: '', sites: {} };
 let editingSite = null;
 let pendingIcon = null;
@@ -51,17 +52,9 @@ async function applyAccent(color) {
   setAccentUi(result.accentColor);
 }
 
-document.getElementById('home-apply').addEventListener('click', async () => {
-  const value = document.getElementById('home-url').value.trim();
-  const statusEl = document.getElementById('home-status');
-  const result = await window.chatbox.setHome(value);
-  if (result.ok) {
-    statusEl.className = 'status';
-    statusEl.textContent = value ? '主页已保存,点标题栏房子图标前往。' : '已恢复为当前站点首页。';
-  } else {
-    statusEl.className = 'status error';
-    statusEl.textContent = '地址需以 http:// 或 https:// 开头。';
-  }
+document.getElementById('default-app-select').addEventListener('change', async (event) => {
+  const result = await window.chatbox.setDefaultApp(event.target.value);
+  if (result.ok) defaultAppId = result.defaultAppId;
 });
 
 document.getElementById('accent-color').addEventListener('change', (event) => applyAccent(event.target.value));
@@ -260,13 +253,15 @@ function applySettingsUi(settings) {
   document.getElementById('sidebar-edge-width').value = edgeWidth;
   document.getElementById('sidebar-edge-width-value').textContent = `${edgeWidth}px`;
   document.getElementById('corner-button').checked = Boolean(settings.cornerButton);
+  setLogoDoubleClickUi(settings.logoDoubleClick || 'close');
   document.getElementById('sidebar-hidden').checked = Boolean(settings.sidebarHidden);
   document.getElementById('sidebar-resizable').checked = !settings.sidebarResizable;
   const sidebarWidth = Number(settings.sidebarWidth) || 64;
   document.getElementById('sidebar-width').value = sidebarWidth;
   document.getElementById('sidebar-width-value').textContent = `${sidebarWidth}px`;
   document.getElementById('gpu-accel').checked = settings.gpuEnabled !== false;
-  document.getElementById('home-url').value = settings.homeUrl || '';
+  defaultAppId = settings.defaultAppId || '';
+  buildDefaultAppOptions();
   startupSiteId = settings.startupSiteId || '';
   buildStartupSiteOptions();
   setStartupUi(settings.startupMode || 'last');
@@ -357,14 +352,32 @@ function buildStartupSiteOptions() {
   }
 }
 
+function buildDefaultAppOptions() {
+  const select = document.getElementById('default-app-select');
+  const enabled = sites.filter((site) => site.enabled);
+  select.innerHTML = '';
+  const blank = document.createElement('option');
+  blank.value = '';
+  blank.textContent = '空白';
+  select.appendChild(blank);
+  for (const site of enabled) {
+    const option = document.createElement('option');
+    option.value = site.id;
+    option.textContent = site.name;
+    select.appendChild(option);
+  }
+  defaultAppId = enabled.some((site) => site.id === defaultAppId) ? defaultAppId : '';
+  select.value = defaultAppId;
+}
+
 function setStartupUi(mode) {
-  for (const value of ['last', 'home', 'blank', 'site']) {
+  for (const value of ['last', 'default', 'blank', 'site']) {
     document.getElementById(`startup-${value}`).classList.toggle('active', (mode || 'last') === value);
   }
   document.getElementById('startup-site-row').classList.toggle('hidden', mode !== 'site');
 }
 
-for (const mode of ['last', 'home', 'blank', 'site']) {
+for (const mode of ['last', 'default', 'blank', 'site']) {
   document.getElementById(`startup-${mode}`).addEventListener('click', async () => {
     const result = await window.chatbox.setStartup(mode, startupSiteId);
     startupSiteId = result.startupSiteId || startupSiteId;
@@ -486,6 +499,7 @@ function applySiteConfig(site) {
   hotkeyInput.dataset.id = site.id;
   hotkeyInput.value = displayAccel(hotkeys.sites[site.id]);
   document.getElementById('cfg-open-in-app').checked = site.openInApp === true;
+  document.getElementById('cfg-in-sidebar').checked = site.inSidebar !== false;
   bindHotkeyInputs();
   renderIconPreview();
   document.getElementById('cfg-status').textContent = '';
@@ -544,7 +558,8 @@ document.getElementById('cfg-save').addEventListener('click', async () => {
     name: document.getElementById('cfg-name').value,
     url: document.getElementById('cfg-url').value,
     color: document.getElementById('cfg-color').value,
-    openInApp: document.getElementById('cfg-open-in-app').checked
+    openInApp: document.getElementById('cfg-open-in-app').checked,
+    inSidebar: document.getElementById('cfg-in-sidebar').checked
   };
   if (pendingIcon !== null) patch.icon = pendingIcon;
   const result = await window.chatbox.updateSite(editingSite.id, patch);
@@ -563,7 +578,7 @@ document.getElementById('cfg-save').addEventListener('click', async () => {
 
 document.getElementById('cfg-disable').addEventListener('click', async () => {
   if (!editingSite) return;
-  await window.chatbox.updateSite(editingSite.id, { enabled: false });
+  await window.chatbox.updateSite(editingSite.id, { inSidebar: false, enabled: true });
   window.chatbox.closePanel();
 });
 
@@ -610,6 +625,12 @@ document.getElementById('add-save').addEventListener('click', async () => {
 function setTitlebarModeUi(mode) {
   document.getElementById('mode-floating').classList.toggle('active', mode !== 'docked');
   document.getElementById('mode-docked').classList.toggle('active', mode === 'docked');
+}
+
+function setLogoDoubleClickUi(value) {
+  document.getElementById('logo-dbl-close').classList.toggle('active', value !== 'maximize' && value !== 'minimize');
+  document.getElementById('logo-dbl-maximize').classList.toggle('active', value === 'maximize');
+  document.getElementById('logo-dbl-minimize').classList.toggle('active', value === 'minimize');
 }
 
 function renderAddIconPreview() {
@@ -766,6 +787,13 @@ for (const [buttonId, mode] of [['mode-floating', 'floating'], ['mode-docked', '
   document.getElementById(buttonId).addEventListener('click', async () => {
     const result = await window.chatbox.setTitlebarMode(mode);
     if (result.ok) setTitlebarModeUi(result.titlebarMode);
+  });
+}
+
+for (const [buttonId, value] of [['logo-dbl-close', 'close'], ['logo-dbl-maximize', 'maximize'], ['logo-dbl-minimize', 'minimize']]) {
+  document.getElementById(buttonId).addEventListener('click', async () => {
+    const result = await window.chatbox.setLogoDoubleClick(value);
+    if (result.ok) setLogoDoubleClickUi(result.logoDoubleClick);
   });
 }
 

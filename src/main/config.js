@@ -10,7 +10,6 @@ const PROFILE_DEFAULTS = {
   webDragStrip: true,
   webDragStripHeight: 16,
   accentColor: '#ff5fa2',
-  homeUrl: '',
   proxyMode: 'system',
   proxyRules: '',
   proxyType: 'http',
@@ -34,6 +33,7 @@ const LOCAL_DEFAULTS = {
   lastActive: 'chatgpt',
   startupMode: 'last',
   startupSiteId: '',
+  defaultAppId: '',
   windowBounds: null,
   sidebarHidden: false,
   sidebarHotkey: '',
@@ -41,6 +41,7 @@ const LOCAL_DEFAULTS = {
   sidebarResizable: false,
   sidebarEdgeWidth: 16,
   cornerButton: false,
+  logoDoubleClick: 'close',
   siteZoom: {},
   sync: {
     enabled: false,

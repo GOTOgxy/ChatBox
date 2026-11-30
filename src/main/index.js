@@ -413,7 +413,7 @@ function attachStealth(ses) {
   if (ses.__chatboxStealth) return;
   ses.__chatboxStealth = true;
   try {
-    ses.loadExtension(stealthExtDir())
+    (ses.extensions || ses).loadExtension(stealthExtDir())
       .catch((e) => console.log('[ua] stealth-ext load failed:', (e && e.message) || e));
   } catch (e) {
     console.log('[ua] stealth-ext load threw:', (e && e.message) || e);
@@ -435,6 +435,28 @@ function applyStealthLate(view) {
   if (view.webContents.isDestroyed()) return;
   const code = stealthSource();
   if (code) view.webContents.executeJavaScript(code, true).catch(() => {});
+}
+
+// 开/关站点 DevTools(独立窗口,不动无边框主窗布局)。F12 用。
+function toggleSiteDevTools(id) {
+  const target = id && siteById(id) ? id : activeSiteId;
+  const view = siteViews.get(target);
+  if (!view || view.webContents.isDestroyed()) return;
+  if (view.webContents.isDevToolsOpened()) view.webContents.closeDevTools();
+  else view.webContents.openDevTools({ mode: 'detach' });
+}
+
+// 打开(已开则聚焦)站点 DevTools。托盘 / 左上角图标右键菜单用;无站点时返回 false。
+function openSiteDevTools(id) {
+  const target = id && siteById(id) ? id : activeSiteId;
+  const view = siteViews.get(target);
+  if (!view || view.webContents.isDestroyed()) return false;
+  if (view.webContents.isDevToolsOpened()) {
+    if (view.webContents.devToolsWebContents) view.webContents.devToolsWebContents.focus();
+  } else {
+    view.webContents.openDevTools({ mode: 'detach' });
+  }
+  return true;
 }
 
 function createSiteView(site) {
@@ -466,6 +488,12 @@ function createSiteView(site) {
   view.webContents.setUserAgent(chromeUserAgent());
   view.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) {
+      // 页内新窗口指向别的已注册 APP:切过去用它的登录态,不在本分区开未登录副本。
+      const matched = matchSiteForUrl(url);
+      if (matched && matched.id !== site.id) {
+        jumpToMatched(matched, url);
+        return { action: 'deny' };
+      }
       const current = siteById(site.id);
       if (current && current.openInApp) {
         view.webContents.loadURL(url);
@@ -477,9 +505,24 @@ function createSiteView(site) {
   });
   // 拦截自定义协议(bitbrowser:// 等)的主框架跳转,避免弹出系统「选择应用」对话框。
   view.webContents.on('will-navigate', (event, url) => {
+    const matched = matchSiteForUrl(url);
+    if (matched && matched.id !== site.id) {
+      event.preventDefault();
+      jumpToMatched(matched, url);
+      return;
+    }
     if (!/^https?:/i.test(url) && !/^about:/i.test(url)) {
       event.preventDefault();
     }
+  });
+  // 302 等服务器重定向不经过 will-navigate:落地后发现是别家 APP 再切过去,
+  // 并把误入的页面退回本 APP,避免历史里留下别家登录页。
+  view.webContents.on('did-navigate', (_event, url) => {
+    const matched = matchSiteForUrl(url);
+    if (!matched || matched.id === site.id) return;
+    jumpToMatched(matched, url);
+    if (view.webContents.navigationHistory.canGoBack()) view.webContents.navigationHistory.goBack();
+    else view.webContents.loadURL(site.url);
   });
   view.webContents.on('did-finish-load', () => {
     const current = siteById(site.id);
@@ -893,9 +936,15 @@ function buildMoveToSubmenu() {
   }));
 }
 
-function activateSite(id, { focus = true } = {}) {
+function activateSite(id, { focus = true, allowHidden = false } = {}) {
   const site = siteById(id);
-  if (!site || !site.enabled) return;
+  if (!site || (!site.enabled && !allowHidden)) return;
+  // 盒子里的仅跳转 APP 一旦被跳到(地址栏 / 盒子点击 / 快捷键),就跳回侧边栏主列。
+  if (site.enabled && site.inSidebar === false) {
+    site.inSidebar = true;
+    persistSites();
+    broadcastSites();
+  }
   if (!siteViews.has(id)) createSiteView(site);
   if (activeSiteId && activeSiteId !== id) {
     const previous = siteViews.get(activeSiteId);
@@ -945,6 +994,66 @@ function closeSiteView(id) {
     if (config.titlebarMode === 'docked') pushTitlebarState();
   }
   broadcastOpened();
+}
+
+// 标题栏「默认 APP」按钮:跳到默认 APP(未打开则打开并切换 UI/侧边栏);默认为空白时回空白页。
+function goToDefaultApp() {
+  const site = config.defaultAppId ? siteById(config.defaultAppId) : null;
+  if (site && site.enabled) activateSite(site.id);
+  else showBlank();
+}
+
+// 回空白页:仅把当前视图移出内容区(仍常驻内存、侧边栏显示已打开),不销毁。
+function showBlank() {
+  if (activeSiteId) {
+    const view = siteViews.get(activeSiteId);
+    if (view && mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
+  }
+  activeSiteId = null;
+  config.lastActive = '';
+  configStore.save(config);
+  sendToSidebar('site:active', { id: null });
+  if (config.titlebarMode === 'docked') pushTitlebarState();
+  broadcastOpened();
+  layoutViews();
+  syncCornerButton();
+}
+
+// 地址栏命中已注册 APP 时直接切过去(用该 APP 自己的登录态),不在当前分区开未登录副本。
+// 存储仍各 APP 隔离,这里只做"跳转",不借用任何 Cookie。
+function urlHostKey(url) {
+  try {
+    return new URL(url).host.toLowerCase().replace(/^www\./, '');
+  } catch (e) {
+    return '';
+  }
+}
+
+function matchSiteForUrl(url) {
+  const key = urlHostKey(url);
+  if (!key) return null;
+  return enabledSites().find((site) => urlHostKey(site.url) === key) || null;
+}
+
+// 判断输入地址是否就是 APP 注册首页(忽略末尾斜杠):是 = 只想切过去,保留 APP 当前页面。
+function isSiteHomeUrl(site, url) {
+  const norm = (u) => {
+    try {
+      const x = new URL(u);
+      return x.origin + x.pathname.replace(/\/+$/, '') + x.search;
+    } catch (e) {
+      return '';
+    }
+  };
+  const a = norm(url);
+  return Boolean(a) && a === norm(site.url);
+}
+
+// 统一跳转入口:切到命中 APP(未打开则打开),地址比注册首页更深时在其分区内继续导航。
+function jumpToMatched(matched, url) {
+  activateSite(matched.id);
+  const target = siteViews.get(matched.id);
+  if (target && !isSiteHomeUrl(matched, url)) target.webContents.loadURL(url);
 }
 
 function showMainWindow() {
@@ -1034,24 +1143,17 @@ function createMainWindow() {
 
   const enabled = enabledSites();
   const findEnabled = (id) => enabled.find((site) => site.id === id) || null;
-  const startupMode = config.startupMode || 'last';
+  const startupMode = config.startupMode === 'home' ? 'default' : (config.startupMode || 'last');
   let initial = null;
   if (startupMode === 'site') {
     initial = findEnabled(config.startupSiteId) || findEnabled(config.lastActive) || enabled[0] || null;
-  } else if (startupMode === 'home') {
-    initial = findEnabled(config.lastActive) || enabled[0] || null;
+  } else if (startupMode === 'default') {
+    initial = findEnabled(config.defaultAppId) || null;
   } else if (startupMode === 'last') {
     initial = findEnabled(config.lastActive);
   }
-  // 'blank' 时 initial 保持 null,启动后为空白。
-  if (initial) {
-    activateSite(initial.id, { focus: false });
-    // 「主页」模式:容器站点激活后,若设置了主页地址则跳转过去(留空即站点自身首页)。
-    if (startupMode === 'home' && config.homeUrl) {
-      const view = siteViews.get(initial.id);
-      if (view) view.webContents.loadURL(config.homeUrl);
-    }
-  }
+  // 'blank' 或默认 APP 为空白时 initial 保持 null,启动后为空白。
+  if (initial) activateSite(initial.id, { focus: false });
   for (const site of enabled) {
     if (!recentOrder.includes(site.id)) recentOrder.push(site.id);
   }
@@ -1562,6 +1664,10 @@ function rebuildTrayMenu() {
       click: showMainWindow
     },
     {
+      label: '控制台',
+      click: () => { if (!openSiteDevTools(activeSiteId)) showMainWindow(); }
+    },
+    {
       label: '挪动窗口至',
       submenu: buildMoveToSubmenu()
     },
@@ -1670,6 +1776,19 @@ function setupIpc() {
     else mainWindow.maximize();
   });
   ipcMain.on('window:close', () => mainWindow && mainWindow.close());
+  // 左上角图标双击:默认关闭 UI 窗口,可在设置改为最大化/还原。
+  ipcMain.on('sidebar:logo-double-click', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const action = config.logoDoubleClick || 'close';
+    if (action === 'maximize') {
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      else mainWindow.maximize();
+    } else if (action === 'minimize') {
+      mainWindow.minimize();
+    } else {
+      mainWindow.close();
+    }
+  });
   ipcMain.on('panel:open', (_event, mode) => openPanel(mode));
   ipcMain.handle('settings:set-drag-strip', (_event, enabled) => {
     config.webDragStrip = Boolean(enabled);
@@ -1754,6 +1873,11 @@ function setupIpc() {
           for (const id of Array.from(siteViews.keys())) closeSiteView(id);
         }
       },
+      {
+        label: '控制台',
+        enabled: Boolean(activeView),
+        click: () => openSiteDevTools(activeSiteId)
+      },
       { type: 'separator' },
       {
         label: config.sidebarResizable ? '锁定侧边栏' : '锁定侧边栏  ✓',
@@ -1767,7 +1891,23 @@ function setupIpc() {
         label: `标题栏模式:${config.titlebarMode === 'docked' ? '顶部固定' : '悬浮'}`,
         click: () => setTitlebarMode(config.titlebarMode === 'docked' ? 'floating' : 'docked')
       },
-      { label: '设置', click: () => { showMainWindow(); openPanel('settings'); } }
+      { label: '设置', click: () => { showMainWindow(); openPanel('settings'); } },
+      { type: 'separator' },
+      {
+        label: '重启',
+        click: () => {
+          app.relaunch();
+          quitting = true;
+          app.quit();
+        }
+      },
+      {
+        label: '退出',
+        click: () => {
+          quitting = true;
+          app.quit();
+        }
+      }
     ]);
     menu.popup({ window: mainWindow });
   });
@@ -1797,6 +1937,7 @@ function setupIpc() {
     config.sidebarResizable = L.sidebarResizable;
     config.sidebarWidth = L.sidebarWidth;
     config.cornerButton = L.cornerButton;
+    config.logoDoubleClick = L.logoDoubleClick;
     configStore.save(config);
     sync.schedulePush();
     applyDragStripToAll();
@@ -1818,13 +1959,7 @@ function setupIpc() {
   ipcMain.on('site:zoom-reset', () => {
     if (activeSiteId) setSiteZoom(activeSiteId, 1);
   });
-  ipcMain.on('site:devtools', (_event, { id } = {}) => {
-    const target = id && siteById(id) ? id : activeSiteId;
-    const view = siteViews.get(target);
-    if (!view || view.webContents.isDestroyed()) return;
-    if (view.webContents.isDevToolsOpened()) view.webContents.closeDevTools();
-    else view.webContents.openDevTools({ mode: 'detach' });
-  });
+  ipcMain.on('site:devtools', (_event, { id } = {}) => toggleSiteDevTools(id));
   ipcMain.on('site:zoom-wheel', (_event, { id, direction } = {}) => {
     const now = Date.now();
     if (now - lastWheelZoom < 80) return;
@@ -1866,8 +2001,16 @@ function setupIpc() {
   });
   ipcMain.on('titlebar:docked-drag-end', stopDockedDrag);
   ipcMain.on('titlebar:navigate', (_event, url) => {
-    const view = siteViews.get(activeSiteId);
-    if (view && /^https?:\/\//i.test(url)) view.webContents.loadURL(url);
+    if (/^https?:\/\//i.test(url)) {
+      const matched = matchSiteForUrl(url);
+      if (matched) {
+        jumpToMatched(matched, url);
+        hideTitlebar();
+        return;
+      }
+      const view = siteViews.get(activeSiteId);
+      if (view) view.webContents.loadURL(url);
+    }
     hideTitlebar();
   });
   ipcMain.on('titlebar:back', () => {
@@ -1883,10 +2026,7 @@ function setupIpc() {
     if (view) view.webContents.reload();
   });
   ipcMain.on('titlebar:home', () => {
-    const site = siteById(activeSiteId);
-    const view = siteViews.get(activeSiteId);
-    const home = config.homeUrl || (site ? site.url : '');
-    if (view && home) view.webContents.loadURL(home);
+    goToDefaultApp();
     hideTitlebar();
   });
   ipcMain.handle('hotkeys:get', () => currentHotkeys());
@@ -1901,7 +2041,7 @@ function setupIpc() {
     proxyUser: config.proxyUser || '',
     proxyHasPass: Boolean(config.proxyPassEnc),
     accentColor: config.accentColor,
-    homeUrl: config.homeUrl || '',
+    defaultAppId: config.defaultAppId || '',
     theme: config.theme || 'dark',
     webTheme: config.webTheme || 'system',
     webDragStrip: Boolean(config.webDragStrip),
@@ -1911,11 +2051,17 @@ function setupIpc() {
     sidebarEdgeWidth: Number(config.sidebarEdgeWidth) || 16,
     sidebarResizable: Boolean(config.sidebarResizable),
     cornerButton: Boolean(config.cornerButton),
+    logoDoubleClick: config.logoDoubleClick || 'close',
     startupMode: config.startupMode || 'last',
     startupSiteId: config.startupSiteId || '',
     gpuEnabled: !forceSoftware
   }));
   ipcMain.handle('settings:set-titlebar-mode', (_event, mode) => setTitlebarMode(mode));
+  ipcMain.handle('settings:set-logo-double-click', (_event, value) => {
+    config.logoDoubleClick = ['maximize', 'minimize'].includes(value) ? value : 'close';
+    configStore.save(config);
+    return { ok: true, logoDoubleClick: config.logoDoubleClick };
+  });
   ipcMain.handle('settings:set-theme', (_event, theme) => {
     config.theme = theme === 'light' ? 'light' : 'dark';
     configStore.save(config);
@@ -1930,19 +2076,16 @@ function setupIpc() {
     applyWebTheme();
     return { ok: true, webTheme: config.webTheme };
   });
-  ipcMain.handle('settings:set-home', (_event, url) => {
-    const value = String(url || '').trim();
-    if (value && !/^https?:\/\//i.test(value)) {
-      return { ok: false, error: 'bad-url', homeUrl: config.homeUrl || '' };
-    }
-    config.homeUrl = value;
+  ipcMain.handle('settings:set-default-app', (_event, id) => {
+    const value = typeof id === 'string' ? id : '';
+    config.defaultAppId = value && siteById(value) ? value : '';
     configStore.save(config);
-    sync.schedulePush();
-    return { ok: true, homeUrl: config.homeUrl };
+    return { ok: true, defaultAppId: config.defaultAppId };
   });
   ipcMain.handle('settings:set-startup', (_event, options = {}) => {
-    const allowed = ['home', 'last', 'blank', 'site'];
-    config.startupMode = allowed.includes(options.mode) ? options.mode : 'last';
+    const mode = options.mode === 'home' ? 'default' : options.mode;
+    const allowed = ['default', 'last', 'blank', 'site'];
+    config.startupMode = allowed.includes(mode) ? mode : 'last';
     config.startupSiteId = typeof options.siteId === 'string' ? options.siteId : '';
     configStore.save(config);
     return { ok: true, startupMode: config.startupMode, startupSiteId: config.startupSiteId };
@@ -2103,8 +2246,14 @@ function setupIpc() {
         click: () => closeSiteView(id)
       },
       {
-        label: site.enabled ? '隐藏' : '显示',
-        click: () => setSiteVisible(id, !site.enabled)
+        label: '收进盒子(仅跳转)',
+        click: () => {
+          const current = siteById(id);
+          if (!current) return;
+          current.inSidebar = false;
+          persistSites();
+          broadcastSites();
+        }
       },
       {
         label: '在默认浏览器打开',
@@ -2131,9 +2280,58 @@ function setupIpc() {
     menu.popup({ window: mainWindow });
   });
   ipcMain.on('site:close', (_event, id) => closeSiteView(id));
-  ipcMain.on('site:restore', (_event, id) => {
-    setSiteVisible(id, true);
-    activateSite(id);
+  // 盒子里单击 = 跳转(完全隐藏的也允许显式点开);仅跳转的跳完自动回主列,见 activateSite。
+  ipcMain.on('site:jump', (_event, id) => activateSite(id, { allowHidden: true }));
+  ipcMain.on('site:box-context-menu', (_event, id) => {
+    const site = siteById(id);
+    if (!site) return;
+    const fullyHidden = !site.enabled;
+    const menu = Menu.buildFromTemplate([
+      {
+        label: '恢复显示(放回侧边栏)',
+        click: () => {
+          const current = siteById(id);
+          if (!current) return;
+          current.enabled = true;
+          current.inSidebar = true;
+          persistSites();
+          registerShortcuts();
+          rebuildTrayMenu();
+          broadcastSites();
+          broadcastOpened();
+        }
+      },
+      {
+        label: fullyHidden ? '取消完全隐藏(变为仅跳转)' : '完全隐藏(不被跳转)',
+        click: () => {
+          const current = siteById(id);
+          if (!current) return;
+          current.enabled = !current.enabled;
+          if (!current.enabled) {
+            current.inSidebar = false;
+            closeSiteView(id);
+          }
+          persistSites();
+          registerShortcuts();
+          rebuildTrayMenu();
+          broadcastSites();
+          broadcastOpened();
+        }
+      },
+      { type: 'separator' },
+      {
+        label: '配置…',
+        click: () => {
+          showMainWindow();
+          openPanel('site-config', { site });
+        }
+      },
+      {
+        label: '删除…',
+        click: () => confirmDeleteSite(id)
+      }
+    ]);
+    menu.popup({ window: mainWindow });
   });
   ipcMain.on('site:open-config', (_event, id) => {
     const site = siteById(id);
@@ -2245,6 +2443,7 @@ function setupIpc() {
     if (typeof patch.letter === 'string' && patch.letter.trim()) site.letter = patch.letter.trim().charAt(0).toUpperCase();
     if (typeof patch.icon === 'string') site.icon = patch.icon;
     if (typeof patch.openInApp === 'boolean') site.openInApp = patch.openInApp;
+    if (typeof patch.inSidebar === 'boolean') site.inSidebar = patch.inSidebar;
     if (typeof patch.enabled === 'boolean') {
       setSiteVisible(id, patch.enabled);
     }
