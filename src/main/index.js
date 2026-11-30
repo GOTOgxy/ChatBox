@@ -686,6 +686,102 @@ function forceRepaintViews() {
   if (cornerView && !cornerView.webContents.isDestroyed()) cornerView.webContents.invalidate();
 }
 
+// 多屏拔插保护:把窗口 bounds 校验/夹回当前真实存在的显示器。副屏被物理拔出后,
+// 停留在其上的窗口坐标会失效(完全落在所有屏幕之外),快捷键/托盘也唤不出本体。
+// 这里检测窗口是否与任一显示器工作区有足够交集,没有则居中搬回目标显示器(默认主屏),
+// 尺寸夹进工作区。窗口仍有 >=120px 落在某屏内时视为可用,尊重用户摆放,不做搬动。
+function clampBoundsToVisibleDisplay(bounds, targetDisplay) {
+  const width = Math.max(640, Math.round(Number(bounds.width) || 1200));
+  const height = Math.max(480, Math.round(Number(bounds.height) || 800));
+  const hasPos = Number.isFinite(bounds.x) && Number.isFinite(bounds.y);
+  if (hasPos) {
+    const visible = screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      const ix = Math.min(bounds.x + width, a.x + a.width) - Math.max(bounds.x, a.x);
+      const iy = Math.min(bounds.y + height, a.y + a.height) - Math.max(bounds.y, a.y);
+      return ix >= Math.min(120, width) && iy >= Math.min(120, height);
+    });
+    if (visible) return { x: Math.round(bounds.x), y: Math.round(bounds.y), width, height };
+  }
+  const target = targetDisplay || screen.getPrimaryDisplay();
+  const a = target.workArea;
+  const w = Math.min(width, a.width);
+  const h = Math.min(height, a.height);
+  return {
+    x: Math.round(a.x + (a.width - w) / 2),
+    y: Math.round(a.y + (a.height - h) / 2),
+    width: w,
+    height: h
+  };
+}
+
+// 本体若已不在任何可见屏内,搬回光标所在屏(用户正看着的那块),并落盘新坐标。
+function ensureMainWindowOnScreen() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const current = mainWindow.getBounds();
+  const target = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const fixed = clampBoundsToVisibleDisplay(current, target);
+  if (fixed.x === current.x && fixed.y === current.y && fixed.width === current.width && fixed.height === current.height) return;
+  mainWindow.setBounds(fixed);
+  config.windowBounds = fixed;
+  configStore.save(config);
+  layoutViews();
+  positionFloatingTitlebar();
+}
+
+// 显示器热插拔/分辨率变化:把本体与悬浮栏/面板搬回可见屏,并强制重绘以缓解拔屏后
+// GPU 表面丢失导致的整窗黑屏。切换器是瞬时弹窗,直接收起避免停留在失效坐标上。
+function handleDisplayChange() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  ensureMainWindowOnScreen();
+  positionFloatingTitlebar();
+  if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) positionPanelWindow();
+  if (switcherWindow && !switcherWindow.isDestroyed() && switcherWindow.isVisible()) hideSwitcher();
+  mainWindow.setBackgroundColor(themeBg());
+  if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.setBackgroundColor(themeBg());
+  forceRepaintViews();
+  setTimeout(forceRepaintViews, 200);
+  setTimeout(forceRepaintViews, 600);
+  rebuildTrayMenu();
+}
+
+// 托盘「挪动窗口至」:把本体居中搬到指定显示器(强制搬动,即便当前可见),跟随悬浮栏/面板。
+function moveMainWindowToDisplay(display) {
+  if (!mainWindow || mainWindow.isDestroyed() || !display) return;
+  const current = mainWindow.getBounds();
+  const a = display.workArea;
+  const width = Math.min(Math.max(640, current.width), a.width);
+  const height = Math.min(Math.max(480, current.height), a.height);
+  const bounds = {
+    x: Math.round(a.x + (a.width - width) / 2),
+    y: Math.round(a.y + (a.height - height) / 2),
+    width,
+    height
+  };
+  mainWindow.setBounds(bounds);
+  config.windowBounds = bounds;
+  configStore.save(config);
+  layoutViews();
+  positionFloatingTitlebar();
+  if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) positionPanelWindow();
+  showMainWindow();
+  rebuildTrayMenu();
+}
+
+// 托盘「挪动窗口至」二级菜单:列出当前所有显示器,主屏标注,本体所在屏打勾。
+function buildMoveToSubmenu() {
+  const primaryId = screen.getPrimaryDisplay().id;
+  const currentId = mainWindow && !mainWindow.isDestroyed()
+    ? screen.getDisplayMatching(mainWindow.getBounds()).id
+    : null;
+  return screen.getAllDisplays().map((d, i) => ({
+    label: `显示器 ${i + 1} · ${d.bounds.width}×${d.bounds.height}${d.id === primaryId ? ' · 主屏' : ''}`,
+    type: 'radio',
+    checked: d.id === currentId,
+    click: () => moveMainWindowToDisplay(d)
+  }));
+}
+
 function activateSite(id, { focus = true } = {}) {
   const site = siteById(id);
   if (!site || !site.enabled) return;
@@ -742,6 +838,7 @@ function closeSiteView(id) {
 
 function showMainWindow() {
   if (!mainWindow) return;
+  ensureMainWindowOnScreen();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -790,11 +887,18 @@ function defaultBrowserScheme() {
 
 function createMainWindow() {
   const savedBounds = config.windowBounds || {};
-  mainWindow = new BaseWindow({
-    width: savedBounds.width || 1200,
-    height: savedBounds.height || 800,
+  // 启动即校验上次坐标:若 savedBounds 落在已拔出的副屏上,居中搬回主屏,避免本体一启动就消失。
+  const startBounds = clampBoundsToVisibleDisplay({
     x: savedBounds.x,
     y: savedBounds.y,
+    width: savedBounds.width || 1200,
+    height: savedBounds.height || 800
+  });
+  mainWindow = new BaseWindow({
+    width: startBounds.width,
+    height: startBounds.height,
+    x: startBounds.x,
+    y: startBounds.y,
     minWidth: 640,
     minHeight: 480,
     title: 'ChatBox',
@@ -1018,6 +1122,22 @@ function flushPanelPayload() {
   pendingPanelPayload = null;
 }
 
+// 面板定位:相对本体左下角,并夹进本体所在显示器的工作区。getDisplayMatching 在本体
+// 离屏时回退到主屏,所以即便本体 stranded,面板也能落在可见屏上(这正是「设置看得到、
+// 本体看不到」的成因)。拔屏后本体被搬回,这里据此重新定位面板。
+function positionPanelWindow() {
+  if (!panelWindow || panelWindow.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+  const mainBounds = mainWindow.getBounds();
+  const panelBounds = panelWindow.getBounds();
+  const area = screen.getDisplayMatching(mainBounds).workArea;
+  const sidebarOffset = config.sidebarHidden ? 0 : currentSidebarWidth();
+  let x = mainBounds.x + sidebarOffset + 10;
+  let y = mainBounds.y + mainBounds.height - panelBounds.height - 16;
+  x = Math.min(Math.max(x, area.x), area.x + area.width - panelBounds.width);
+  y = Math.min(Math.max(y, area.y), area.y + area.height - panelBounds.height);
+  panelWindow.setPosition(Math.round(x), Math.round(y));
+}
+
 function openPanel(mode, extra = {}) {
   ensurePanelWindow();
   const targetSize = mode === 'downloads' ? { width: 560, height: 520 } : { width: 540, height: 580 };
@@ -1026,16 +1146,7 @@ function openPanel(mode, extra = {}) {
     panelWindow.setContentSize(targetSize.width, targetSize.height);
     panelView.setBounds({ x: 0, y: 0, width: targetSize.width, height: targetSize.height });
   }
-  const mainBounds = mainWindow.getBounds();
-  const panelBounds = panelWindow.getBounds();
-  const display = screen.getDisplayMatching(mainBounds);
-  const area = display.workArea;
-  const sidebarOffset = config.sidebarHidden ? 0 : currentSidebarWidth();
-  let x = mainBounds.x + sidebarOffset + 10;
-  let y = mainBounds.y + mainBounds.height - panelBounds.height - 16;
-  x = Math.min(Math.max(x, area.x), area.x + area.width - panelBounds.width);
-  y = Math.min(Math.max(y, area.y), area.y + area.height - panelBounds.height);
-  panelWindow.setPosition(Math.round(x), Math.round(y));
+  positionPanelWindow();
   pendingPanelPayload = {
     mode,
     sites: enabledSites(),
@@ -1225,6 +1336,9 @@ function setTitlebarMode(mode) {
   ensureTitlebarWindow();
   layoutViews();
   syncCornerButton();
+  if (panelView && !panelView.webContents.isDestroyed()) {
+    panelView.webContents.send('titlebar:mode', { mode: config.titlebarMode });
+  }
   return { ok: true, titlebarMode: config.titlebarMode };
 }
 
@@ -1335,6 +1449,10 @@ function rebuildTrayMenu() {
     {
       label: '显示窗口',
       click: showMainWindow
+    },
+    {
+      label: '挪动窗口至',
+      submenu: buildMoveToSubmenu()
     },
     {
       label: '设置',
@@ -1505,14 +1623,6 @@ function setupIpc() {
       { label: '关闭', click: () => mainWindow.close() },
       { type: 'separator' },
       {
-        label: '刷新',
-        enabled: Boolean(activeView),
-        click: () => {
-          const view = siteViews.get(activeSiteId);
-          if (view && !view.webContents.isDestroyed()) view.webContents.reload();
-        }
-      },
-      {
         label: '关闭站点',
         enabled: Boolean(activeView),
         click: () => {
@@ -1537,6 +1647,14 @@ function setupIpc() {
       {
         label: config.sidebarResizable ? '锁定侧边栏' : '锁定侧边栏  ✓',
         click: () => setSidebarResizable(!config.sidebarResizable)
+      },
+      {
+        label: config.sidebarHidden ? '显示侧边栏' : '关闭侧边栏',
+        click: () => setSidebarHidden(!config.sidebarHidden)
+      },
+      {
+        label: `标题栏模式:${config.titlebarMode === 'docked' ? '顶部固定' : '悬浮'}`,
+        click: () => setTitlebarMode(config.titlebarMode === 'docked' ? 'floating' : 'docked')
       },
       { label: '设置', click: () => { showMainWindow(); openPanel('settings'); } }
     ]);
@@ -2181,6 +2299,10 @@ if (!gotLock) {
   app.whenReady().then(() => {
     config = configStore.load();
     sites = sitesStore.load();
+    // 副屏物理拔出/接入、分辨率或 DPI 变化时,把本体搬回可见屏并强制重绘(缓解黑屏)。
+    screen.on('display-removed', handleDisplayChange);
+    screen.on('display-added', handleDisplayChange);
+    screen.on('display-metrics-changed', handleDisplayChange);
     applyWebTheme();
     applyProxy().catch(() => {});
     attachProxyAuth();

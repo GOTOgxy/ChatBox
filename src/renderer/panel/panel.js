@@ -337,6 +337,7 @@ window.chatbox.onSidebarWidth(({ width }) => {
 window.chatbox.onSidebarVisibility(({ hidden }) => {
   document.getElementById('sidebar-hidden').checked = Boolean(hidden);
 });
+window.chatbox.onTitlebarMode(({ mode }) => setTitlebarModeUi(mode));
 
 function buildStartupSiteOptions() {
   const select = document.getElementById('startup-site-select');

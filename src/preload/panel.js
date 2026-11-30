@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('chatbox', {
   setSidebarWidth: (width) => ipcRenderer.invoke('settings:set-sidebar-width', width),
   onSidebarWidth: (callback) => ipcRenderer.on('sidebar:width', (_event, data) => callback(data)),
   onSidebarVisibility: (callback) => ipcRenderer.on('sidebar:visibility', (_event, data) => callback(data)),
+  onTitlebarMode: (callback) => ipcRenderer.on('titlebar:mode', (_event, data) => callback(data)),
   setCornerButton: (enabled) => ipcRenderer.invoke('settings:set-corner-button', enabled),
   resetUi: () => ipcRenderer.invoke('settings:reset-ui'),
   setGpu: (enabled) => ipcRenderer.invoke('settings:set-gpu', enabled),
