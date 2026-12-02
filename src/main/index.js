@@ -58,6 +58,8 @@ if (forceSoftware) {
 
 // 从引擎层面去掉 navigator.webdriver 自动化标记(比 JS 覆盖更干净)
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+// 关闭 Windows 原生窗口遮挡检测:避免 show:false / hide() 后 Chromium 挂起合成器并回收子视图 GPU 表面,引发打开或复现黑屏
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 const SIDEBAR_WIDTH = 64;
 const SIDEBAR_MIN = 40;
@@ -537,6 +539,9 @@ function createSiteView(site) {
     applyDragStripToView(view);
     applyStealthLate(view);
     view.webContents.setZoomFactor(getSiteZoom(site.id));
+    if (activeSiteId === site.id && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      view.webContents.invalidate();
+    }
   });
   view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
@@ -636,6 +641,9 @@ function broadcastTheme() {
     if (view && !view.webContents.isDestroyed()) view.webContents.send('theme:update', { theme });
   }
   if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.setBackgroundColor(themeBg());
+  if (titlebarView && !titlebarView.webContents.isDestroyed()) {
+    titlebarView.setBackgroundColor(config.titlebarMode === 'docked' ? themeBg() : '#00000000');
+  }
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(themeBg());
 }
 
@@ -856,13 +864,73 @@ function setViewBounds(view, bounds) {
   view.setBounds(bounds);
 }
 
-// 用 invalidate() 强制重绘,取代过去「bounds +1 再还原」的 hack——后者会引起可见的闪烁。
-function forceRepaintViews() {
-  if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.webContents.invalidate();
+let repaintFollowupTimers = [];
+let lastNudgeAt = 0;
+const viewNudgeTimers = new WeakMap();
+
+function visibleChildViews() {
+  const views = [];
+  if (sidebarPresent() && sidebarView && !sidebarView.webContents.isDestroyed()) views.push(sidebarView);
   const activeView = siteViews.get(activeSiteId);
-  if (activeView && !activeView.webContents.isDestroyed()) activeView.webContents.invalidate();
-  if (titlebarView && !titlebarView.webContents.isDestroyed()) titlebarView.webContents.invalidate();
-  if (cornerView && !cornerView.webContents.isDestroyed()) cornerView.webContents.invalidate();
+  if (activeView && !activeView.webContents.isDestroyed()) views.push(activeView);
+  if (config && config.titlebarMode === 'docked' && dockedTitlebarVisible && titlebarView && !titlebarView.webContents.isDestroyed()) {
+    views.push(titlebarView);
+  }
+  if (cornerShouldShow() && cornerView && !cornerView.webContents.isDestroyed()) views.push(cornerView);
+  return views;
+}
+
+function nudgeViewSurface(view) {
+  if (!view || view.webContents.isDestroyed()) return;
+  const bounds = view.getBounds();
+  if (bounds.width <= 1 || bounds.height <= 1) return;
+  const prev = viewNudgeTimers.get(view);
+  if (prev) clearTimeout(prev);
+  // 仅对子视图内缩 1px 再于下一帧通过 layoutViews() 还原(不改 mainWindow 外框尺寸),
+  // 强制 Chromium RenderWidgetHostViewAura / DelegatedFrameHost 重新提交合成帧,且避免整窗闪烁。
+  view.setBounds({ ...bounds, height: bounds.height - 1 });
+  const timer = setTimeout(() => {
+    viewNudgeTimers.delete(view);
+    if (!view.webContents.isDestroyed()) {
+      layoutViews();
+      view.webContents.invalidate();
+    }
+  }, 16);
+  viewNudgeTimers.set(view, timer);
+}
+
+// 刷新可见子视图绘制:常规调用仅 invalidate();show/restore/插拔/GPU恢复时附带子视图 1px 表面微调。
+function forceRepaintViews({ nudge = false } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const now = Date.now();
+  const canNudge = nudge && mainWindow.isVisible() && !mainWindow.isMinimized() && (now - lastNudgeAt >= 30);
+  if (canNudge) {
+    lastNudgeAt = now;
+    layoutViews();
+  }
+  for (const view of visibleChildViews()) {
+    view.webContents.invalidate();
+    if (canNudge && view !== cornerView) nudgeViewSurface(view);
+  }
+}
+
+function schedulePaintRefresh({ nudge = true, delays = [180] } = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.setBackgroundColor(themeBg());
+  if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.setBackgroundColor(themeBg());
+  if (titlebarView && !titlebarView.webContents.isDestroyed() && config && config.titlebarMode === 'docked') {
+    titlebarView.setBackgroundColor(themeBg());
+  }
+  forceRepaintViews({ nudge });
+  for (const timer of repaintFollowupTimers) clearTimeout(timer);
+  repaintFollowupTimers = [];
+  for (const delay of delays) {
+    const timer = setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+      forceRepaintViews({ nudge: true });
+    }, delay);
+    repaintFollowupTimers.push(timer);
+  }
 }
 
 // 多屏拔插保护:把窗口 bounds 校验/夹回当前真实存在的显示器。副屏被物理拔出后,
@@ -916,11 +984,7 @@ function handleDisplayChange() {
   positionFloatingTitlebar();
   if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) positionPanelWindow();
   if (switcherWindow && !switcherWindow.isDestroyed() && switcherWindow.isVisible()) hideSwitcher();
-  mainWindow.setBackgroundColor(themeBg());
-  if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.setBackgroundColor(themeBg());
-  forceRepaintViews();
-  setTimeout(forceRepaintViews, 200);
-  setTimeout(forceRepaintViews, 600);
+  schedulePaintRefresh({ nudge: true, delays: [200, 600] });
   rebuildTrayMenu();
 }
 
@@ -975,6 +1039,9 @@ function activateSite(id, { focus = true, allowHidden = false } = {}) {
   ensureSidebarOnTop();
   layoutViews();
   syncCornerButton();
+  if (!view.webContents.isDestroyed() && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    view.webContents.invalidate();
+  }
   if (focus) view.webContents.focus();
   const index = recentOrder.indexOf(id);
   if (index !== -1) recentOrder.splice(index, 1);
@@ -1082,10 +1149,14 @@ function showMainWindow() {
   if (!mainWindow) return;
   ensureMainWindowOnScreen();
   if (mainWindow.isMinimized()) mainWindow.restore();
+  const wasVisible = mainWindow.isVisible();
   mainWindow.show();
   mainWindow.focus();
-  forceRepaintViews();
-  setTimeout(forceRepaintViews, 150);
+  if (wasVisible) {
+    forceRepaintViews({ nudge: false });
+  } else {
+    schedulePaintRefresh({ nudge: true, delays: [150] });
+  }
 }
 
 function toggleMainWindow() {
@@ -1144,7 +1215,7 @@ function createMainWindow() {
     minWidth: 640,
     minHeight: 480,
     title: 'ChatBox',
-    backgroundColor: '#17181c',
+    backgroundColor: themeBg(),
     icon: process.platform === 'win32' ? APP_ICON_ICO : APP_ICON_PNG,
     frame: false,
     movable: true,
@@ -1194,9 +1265,7 @@ function createMainWindow() {
   mainWindow.on('resize', scheduleBoundsPersist);
   mainWindow.on('move', scheduleBoundsPersist);
   const refreshPaint = () => {
-    forceRepaintViews();
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(themeBg());
-    if (sidebarView && !sidebarView.webContents.isDestroyed()) sidebarView.setBackgroundColor(themeBg());
+    schedulePaintRefresh({ nudge: true, delays: [180] });
   };
   mainWindow.on('show', refreshPaint);
   mainWindow.on('restore', refreshPaint);
@@ -1204,14 +1273,6 @@ function createMainWindow() {
     if (!quitting) {
       event.preventDefault();
       mainWindow.hide();
-    }
-  });
-  sidebarView.webContents.once('did-finish-load', () => {
-    if (!startHidden) {
-      mainWindow.show();
-      forceRepaintViews();
-      setTimeout(forceRepaintViews, 300);
-      setTimeout(forceRepaintViews, 1000);
     }
   });
   sidebarView.webContents.once('did-finish-load', () => {
@@ -1226,6 +1287,10 @@ function createMainWindow() {
       sidebarResizable: Boolean(config.sidebarResizable),
       opened: Array.from(siteViews.keys())
     });
+    if (!startHidden) {
+      mainWindow.show();
+      schedulePaintRefresh({ nudge: true, delays: [250, 900] });
+    }
   });
   ensureSidebarOnTop();
   layoutViews();
@@ -1415,6 +1480,7 @@ function ensureTitlebarWindow() {
     titlebarView.webContents.on('did-finish-load', () => pushTitlebarState());
   }
   if (config.titlebarMode === 'docked') {
+    titlebarView.setBackgroundColor(themeBg());
     if (titlebarWindow && !titlebarWindow.isDestroyed()) {
       titlebarWindow.contentView.removeChildView(titlebarView);
       titlebarWindow.hide();
@@ -1426,6 +1492,7 @@ function ensureTitlebarWindow() {
     pushTitlebarState();
     return;
   }
+  titlebarView.setBackgroundColor('#00000000');
   if (mainWindow.contentView.children.includes(titlebarView)) {
     mainWindow.contentView.removeChildView(titlebarView);
   }
@@ -2619,10 +2686,13 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     config = configStore.load();
     sites = sitesStore.load();
-    // GPU 进程崩溃会让 WebGPU/WebGL 特征退化(浏览器风控站会判定异常),留痕便于诊断
+    // GPU 进程崩溃会让 WebGPU/WebGL 特征退化(浏览器风控站会判定异常),留痕并在可见时尝试恢复重绘
     app.on('child-process-gone', (_event, details) => {
       if (details && details.type === 'GPU') {
         console.log('[gpu] GPU 子进程退出:', details.reason, 'code', details.exitCode);
+        if (details.reason !== 'clean-exit' && mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+          schedulePaintRefresh({ nudge: true, delays: [200, 600] });
+        }
       }
     });
     // 站点网络层 hints 与请求头一致性的事实来源;必须在建窗前拿到(失败走实测回退)
