@@ -29,5 +29,6 @@ contextBridge.exposeInMainWorld('chatbox', {
   reorderSites: (orderedIds) => ipcRenderer.invoke('sites:reorder', orderedIds),
   openSiteConfig: (id) => ipcRenderer.send('site:open-config', id),
   jumpSite: (id) => ipcRenderer.send('site:jump', id),
-  boxContextMenu: (id) => ipcRenderer.send('site:box-context-menu', id)
+  boxContextMenu: (id) => ipcRenderer.send('site:box-context-menu', id),
+  siteDragEnd: (id) => ipcRenderer.send('site:drag-end', id)
 });

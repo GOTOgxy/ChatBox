@@ -99,6 +99,14 @@ function buildSiteHotkeyRows() {
 }
 
 function fillHotkeyInputs() {
+  const showAppLabel = document.getElementById('hotkey-showapp-label');
+  if (showAppLabel) {
+    const isDefault = hotkeys.isDefaultWindow !== false;
+    showAppLabel.textContent = isDefault ? '唤起默认窗口' : '唤起当前窗口（临时）';
+    showAppLabel.title = isDefault
+      ? '持久化保存，用于唤起/隐藏默认窗口'
+      : '仅当前临时窗口有效，关闭窗口后失效且不保存';
+  }
   document.querySelectorAll('.hotkey-input').forEach((input) => {
     const kind = input.dataset.kind;
     const value = kind === 'site' ? hotkeys.sites[input.dataset.id] : hotkeys[kind];
@@ -192,7 +200,7 @@ async function applyHotkey(kind, id, accelerator) {
     hotkeyStatus.textContent = accelerator ? '已保存并生效。' : '已清除。';
   } else {
     hotkeyStatus.className = 'status error';
-    hotkeyStatus.textContent = '注册失败:该组合键无效或已被其他软件占用,已还原。';
+    hotkeyStatus.textContent = '注册失败:该组合键无效、与已有快捷键冲突或已被其他软件占用,已还原。';
   }
 }
 
@@ -210,7 +218,7 @@ window.chatbox.onPanelShow(async (data) => {
   document.querySelector('.card').classList.add('ready');
   const mode = ['import', 'site-config', 'site-add', 'downloads'].includes(data.mode) ? data.mode : 'settings';
   panelTitle.textContent = {
-    settings: '设置 · 全局快捷键',
+    settings: data.isDefaultWindow === false ? `设置 · ${data.windowLabel || '当前窗口'}` : '设置',
     import: '导入浏览器登录态',
     'site-config': '站点配置',
     'site-add': '添加站点',
@@ -707,7 +715,8 @@ function setTitlebarModeUi(mode) {
 }
 
 function setLogoDoubleClickUi(value) {
-  document.getElementById('logo-dbl-close').classList.toggle('active', value !== 'maximize' && value !== 'minimize');
+  document.getElementById('logo-dbl-close').classList.toggle('active', !['maximize', 'minimize', 'hide'].includes(value));
+  document.getElementById('logo-dbl-hide').classList.toggle('active', value === 'hide');
   document.getElementById('logo-dbl-maximize').classList.toggle('active', value === 'maximize');
   document.getElementById('logo-dbl-minimize').classList.toggle('active', value === 'minimize');
 }
@@ -876,7 +885,7 @@ for (const [buttonId, mode] of [['mode-floating', 'floating'], ['mode-docked', '
   });
 }
 
-for (const [buttonId, value] of [['logo-dbl-close', 'close'], ['logo-dbl-maximize', 'maximize'], ['logo-dbl-minimize', 'minimize']]) {
+for (const [buttonId, value] of [['logo-dbl-close', 'close'], ['logo-dbl-hide', 'hide'], ['logo-dbl-maximize', 'maximize'], ['logo-dbl-minimize', 'minimize']]) {
   document.getElementById(buttonId).addEventListener('click', async () => {
     const result = await window.chatbox.setLogoDoubleClick(value);
     if (result.ok) setLogoDoubleClickUi(result.logoDoubleClick);

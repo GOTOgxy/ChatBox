@@ -232,6 +232,7 @@ html, body {
   padding: 5px 12px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .seg-btn.active {

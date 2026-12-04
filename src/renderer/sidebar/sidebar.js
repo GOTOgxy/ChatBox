@@ -3,6 +3,7 @@ const buttons = new Map();
 let sites = [];
 let hotkeys = { switcher: '', showApp: '', sites: {} };
 let openedIds = new Set();
+let droppedInSidebar = false;
 
 function nearWhite(color) {
   const match = /^#([0-9a-f]{6})$/i.exec(color || '');
@@ -52,6 +53,7 @@ function render(list, activeId) {
     button.draggable = true;
     button.dataset.id = site.id;
     button.addEventListener('dragstart', (event) => {
+      droppedInSidebar = false;
       event.dataTransfer.setData('text/plain', site.id);
       event.dataTransfer.effectAllowed = 'move';
       button.classList.add('dragging');
@@ -59,6 +61,8 @@ function render(list, activeId) {
     button.addEventListener('dragend', () => {
       button.classList.remove('dragging');
       document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+      if (!droppedInSidebar) window.chatbox.siteDragEnd(site.id);
+      droppedInSidebar = false;
     });
     button.addEventListener('dragover', (event) => {
       event.preventDefault();
@@ -68,6 +72,7 @@ function render(list, activeId) {
     button.addEventListener('dragleave', () => button.classList.remove('drop-target'));
     button.addEventListener('drop', (event) => {
       event.preventDefault();
+      droppedInSidebar = true;
       button.classList.remove('drop-target');
       const draggedId = event.dataTransfer.getData('text/plain');
       if (!draggedId || draggedId === site.id) return;
