@@ -8,6 +8,19 @@ let addPendingIcon = null;
 let addHotkeyValue = '';
 let cfgPresetKey = null;
 let addPresetKey = null;
+let activeDialogCount = 0;
+let ignoreWindowBlurUntil = 0;
+
+// 打开原生弹窗(确认框/文件选择框)时会触发面板 blur,期间禁止自动关闭设置面板。
+async function runPanelDialog(task) {
+  activeDialogCount += 1;
+  try {
+    return await task();
+  } finally {
+    activeDialogCount = Math.max(0, activeDialogCount - 1);
+    if (activeDialogCount === 0) ignoreWindowBlurUntil = Date.now() + 300;
+  }
+}
 
 const IS_MAC = /mac/i.test(navigator.platform);
 
@@ -76,13 +89,15 @@ const hotkeyStatus = document.getElementById('hotkey-status');
 const importStatus = document.getElementById('import-status');
 const siteHotkeysEl = document.getElementById('site-hotkeys');
 
+function nearWhiteColor(color) {
+  const match = /^#([0-9a-f]{6})$/i.exec(color || '');
+  if (!match) return false;
+  const value = parseInt(match[1], 16);
+  return ((value >> 16) & 255) > 235 && ((value >> 8) & 255) > 235 && (value & 255) > 235;
+}
+
 function displayAccel(accelerator) {
-  if (!accelerator) return '未设置';
-  return accelerator
-    .replace(/CommandOrControl/g, IS_MAC ? 'Cmd' : 'Ctrl')
-    .replace(/Command/g, 'Cmd')
-    .replace(/Control/g, 'Ctrl')
-    .replace(/Super/g, IS_MAC ? 'Cmd' : 'Win');
+  return window.ChatBoxHotkeys.displayAccelerator(accelerator, IS_MAC);
 }
 
 function buildSiteHotkeyRows() {
@@ -90,9 +105,20 @@ function buildSiteHotkeyRows() {
   for (const site of sites) {
     const row = document.createElement('div');
     row.className = 'hotkey-row';
-    row.innerHTML = `
-      <span class="hotkey-label"><span class="hotkey-dot" style="background:${site.color}"></span>${site.name}</span>
-      <input class="hotkey-input" data-kind="site" data-id="${site.id}" readonly />`;
+    const label = document.createElement('span');
+    label.className = 'hotkey-label';
+    const dot = document.createElement('span');
+    dot.className = 'hotkey-dot';
+    dot.style.background = site.color || '#ffffff';
+    label.appendChild(dot);
+    label.appendChild(document.createTextNode(site.name || ''));
+    const input = document.createElement('input');
+    input.className = 'hotkey-input';
+    input.dataset.kind = 'site';
+    input.dataset.id = site.id;
+    input.readOnly = true;
+    row.appendChild(label);
+    row.appendChild(input);
     siteHotkeysEl.appendChild(row);
   }
   bindHotkeyInputs();
@@ -109,40 +135,14 @@ function fillHotkeyInputs() {
   }
   document.querySelectorAll('.hotkey-input').forEach((input) => {
     const kind = input.dataset.kind;
+    if (kind === 'new-site') return;
     const value = kind === 'site' ? hotkeys.sites[input.dataset.id] : hotkeys[kind];
     input.value = displayAccel(value);
   });
 }
 
-const PUNCT_CODE_MAP = {
-  Minus: '-', Equal: '=', Comma: ',', Period: '.', Slash: '/',
-  Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']',
-  Backslash: '\\', Backquote: '`', IntlBackslash: '\\'
-};
-
 function recordAccelerator(event) {
-  const modifiers = [];
-  if (IS_MAC) {
-    if (event.metaKey) modifiers.push('Command');
-    if (event.ctrlKey) modifiers.push('Control');
-  } else {
-    if (event.ctrlKey) modifiers.push('CommandOrControl');
-    if (event.metaKey) modifiers.push('Super');
-  }
-  if (event.altKey) modifiers.push('Alt');
-  if (event.shiftKey) modifiers.push('Shift');
-  if (modifiers.length === 0) return null;
-  const code = event.code || '';
-  let main = null;
-  if (/^Key[A-Z]$/.test(code)) main = code.slice(3);
-  else if (/^Digit[0-9]$/.test(code)) main = code.slice(5);
-  else if (/^Numpad[0-9]$/.test(code)) main = `num${code.slice(6)}`;
-  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) main = code;
-  else if (code === 'Space') main = 'Space';
-  else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete'].includes(code)) main = code;
-  else if (PUNCT_CODE_MAP[code]) main = PUNCT_CODE_MAP[code];
-  if (!main) return null;
-  return [...modifiers, main].join('+');
+  return window.ChatBoxHotkeys.recordKeyboardEvent(event, IS_MAC);
 }
 
 function bindHotkeyInputs() {
@@ -195,12 +195,14 @@ async function applyHotkey(kind, id, accelerator) {
   const result = await window.chatbox.setHotkey(kind, id, accelerator);
   if (result.hotkeys) hotkeys = result.hotkeys;
   fillHotkeyInputs();
+  const inSiteConfig = kind === 'site' && !siteConfigSection.classList.contains('hidden');
+  const statusTarget = inSiteConfig ? document.getElementById('cfg-status') : hotkeyStatus;
   if (result.ok) {
-    hotkeyStatus.className = 'status';
-    hotkeyStatus.textContent = accelerator ? '已保存并生效。' : '已清除。';
+    statusTarget.className = 'status';
+    statusTarget.textContent = accelerator ? '已保存并生效。' : '已清除。';
   } else {
-    hotkeyStatus.className = 'status error';
-    hotkeyStatus.textContent = '注册失败:该组合键无效、与已有快捷键冲突或已被其他软件占用,已还原。';
+    statusTarget.className = 'status error';
+    statusTarget.textContent = '注册失败:该组合键无效、与已有快捷键冲突或已被其他软件占用,已还原。';
   }
 }
 
@@ -214,7 +216,7 @@ document.getElementById('hotkey-clear-all').addEventListener('click', async () =
 
 window.chatbox.onPanelShow(async (data) => {
   sites = data.sites || [];
-  hotkeys = data.hotkeys || { switcher: '', showApp: '', sidebar: '', sites: {} };
+  hotkeys = data.hotkeys || { switcher: '', showApp: '', sidebar: '', foldInactive: '', sites: {} };
   document.querySelector('.card').classList.add('ready');
   const mode = ['import', 'site-config', 'site-add', 'downloads'].includes(data.mode) ? data.mode : 'settings';
   panelTitle.textContent = {
@@ -232,6 +234,8 @@ window.chatbox.onPanelShow(async (data) => {
   document.querySelector('.card').scrollTop = 0;
   hotkeyStatus.textContent = '';
   importStatus.textContent = '';
+  addHotkeyValue = '';
+  document.getElementById('add-hotkey').value = displayAccel('');
   if (data.site) applySiteConfig(data.site);
   buildSiteHotkeyRows();
   fillHotkeyInputs();
@@ -245,7 +249,8 @@ window.chatbox.onPanelShow(async (data) => {
   window.chatbox.extensionPath().then((extPath) => {
     document.getElementById('ext-path').textContent = extPath;
   });
-  selectSettingsTab('general');
+  selectSettingsTab(data.tab || 'general');
+  if (data.checkUpdate) runUpdateCheck();
 });
 
 function applySettingsUi(settings) {
@@ -265,6 +270,8 @@ function applySettingsUi(settings) {
   document.getElementById('sidebar-edge-width-value').textContent = `${edgeWidth}px`;
   document.getElementById('corner-button').checked = Boolean(settings.cornerButton);
   setLogoDoubleClickUi(settings.logoDoubleClick || 'close');
+  document.getElementById('fold-triangle-always').checked = Boolean(settings.alwaysShowFoldTriangle);
+  setAutoFoldUi(Number(settings.autoFoldInactiveSeconds) || 0);
   setSidebarHiddenUi(Boolean(settings.sidebarHidden));
   document.getElementById('sidebar-resizable').checked = !settings.sidebarResizable;
   const sidebarWidth = Number(settings.sidebarWidth) || 64;
@@ -436,7 +443,9 @@ function downloadStateText(item) {
   if (item.state === 'cancelled') return '已取消';
   if (item.state === 'interrupted') return '已中断';
   const percent = item.total > 0 ? Math.round((item.received / item.total) * 100) : 0;
-  return item.total > 0 ? `${percent}% · ${formatBytes(item.received)} / ${formatBytes(item.total)}` : formatBytes(item.received);
+  const detail = item.total > 0 ? `${percent}% · ${formatBytes(item.received)} / ${formatBytes(item.total)}` : formatBytes(item.received);
+  if (item.state === 'paused') return `已暂停 · ${detail}`;
+  return detail;
 }
 
 function renderDownloads(list) {
@@ -444,31 +453,54 @@ function renderDownloads(list) {
   const empty = document.getElementById('downloads-empty');
   holder.innerHTML = '';
   empty.classList.toggle('hidden', list.length > 0);
+  const makeBtn = (cls, label, id) => {
+    const btn = document.createElement('button');
+    btn.className = `btn ghost ${cls}`;
+    btn.dataset.id = String(id);
+    btn.textContent = label;
+    return btn;
+  };
   for (const item of list) {
     const row = document.createElement('div');
     row.className = 'download-item';
     const percent = item.total > 0 ? Math.round((item.received / item.total) * 100) : 0;
-    const progressBar = item.state === 'progressing'
-      ? `<div class="download-progress"><div class="download-progress-fill" style="width:${percent}%"></div></div>`
-      : '';
-    const actions = [];
-    if (item.state === 'progressing') {
-      actions.push(`<button class="btn ghost dl-pause" data-id="${item.id}">暂停</button>`);
-      actions.push(`<button class="btn ghost dl-cancel" data-id="${item.id}">取消</button>`);
-    } else if (item.state === 'interrupted') {
-      actions.push(`<button class="btn ghost dl-resume" data-id="${item.id}">继续</button>`);
-    } else if (item.state === 'completed') {
-      actions.push(`<button class="btn ghost dl-open" data-id="${item.id}">打开</button>`);
-      actions.push(`<button class="btn ghost dl-folder" data-id="${item.id}">文件夹</button>`);
+    const info = document.createElement('div');
+    info.className = 'download-info';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'download-name';
+    nameEl.title = item.savePath || '';
+    nameEl.textContent = item.filename || '';
+    const stateEl = document.createElement('span');
+    stateEl.className = 'download-state';
+    stateEl.textContent = downloadStateText(item);
+    info.appendChild(nameEl);
+    info.appendChild(stateEl);
+    if (item.state === 'progressing' || item.state === 'paused') {
+      const bar = document.createElement('div');
+      bar.className = 'download-progress';
+      const fill = document.createElement('div');
+      fill.className = 'download-progress-fill';
+      fill.style.width = `${percent}%`;
+      bar.appendChild(fill);
+      info.appendChild(bar);
     }
-    actions.push(`<button class="btn ghost dl-remove" data-id="${item.id}">移除</button>`);
-    row.innerHTML = `
-      <div class="download-info">
-        <span class="download-name" title="${item.savePath}">${item.filename}</span>
-        <span class="download-state">${downloadStateText(item)}</span>
-        ${progressBar}
-      </div>
-      <div class="download-actions">${actions.join('')}</div>`;
+    const actions = document.createElement('div');
+    actions.className = 'download-actions';
+    if (item.state === 'progressing') {
+      actions.appendChild(makeBtn('dl-pause', '暂停', item.id));
+      actions.appendChild(makeBtn('dl-cancel', '取消', item.id));
+    } else if (item.state === 'paused') {
+      actions.appendChild(makeBtn('dl-resume', '继续', item.id));
+      actions.appendChild(makeBtn('dl-cancel', '取消', item.id));
+    } else if (item.state === 'interrupted') {
+      actions.appendChild(makeBtn('dl-resume', '继续', item.id));
+    } else if (item.state === 'completed') {
+      actions.appendChild(makeBtn('dl-open', '打开', item.id));
+      actions.appendChild(makeBtn('dl-folder', '文件夹', item.id));
+    }
+    actions.appendChild(makeBtn('dl-remove', '移除', item.id));
+    row.appendChild(info);
+    row.appendChild(actions);
     holder.appendChild(row);
   }
 }
@@ -511,10 +543,11 @@ document.querySelectorAll('#settings-tabs .tab-btn').forEach((button) => {
 function applySiteConfig(site) {
   editingSite = site;
   pendingIcon = null;
+  const color = site.color || '#ffffff';
   document.getElementById('cfg-name').value = site.name;
   document.getElementById('cfg-url').value = site.url;
-  document.getElementById('cfg-color').value = site.color;
-  markSelectedSwatch('cfg-swatches', site.color);
+  document.getElementById('cfg-color').value = color;
+  markSelectedSwatch('cfg-swatches', color);
   const hotkeyInput = document.getElementById('cfg-hotkey');
   hotkeyInput.dataset.id = site.id;
   hotkeyInput.value = displayAccel(hotkeys.sites[site.id]);
@@ -523,7 +556,7 @@ function applySiteConfig(site) {
   bindHotkeyInputs();
   cfgPresetKey = matchPresetIcon(site.icon);
   renderIconPreview();
-  renderPresetGrid('cfg-presets', site.color, cfgPresetKey);
+  renderPresetGrid('cfg-presets', color, cfgPresetKey);
   document.getElementById('cfg-status').textContent = '';
 }
 
@@ -532,18 +565,25 @@ window.chatbox.onSiteConfig(({ site }) => applySiteConfig(site));
 function renderIconPreview() {
   const preview = document.getElementById('cfg-icon-preview');
   const icon = pendingIcon !== null ? pendingIcon : (editingSite ? editingSite.icon : '');
+  const color = document.getElementById('cfg-color').value || '#ffffff';
+  preview.innerHTML = '';
+  preview.classList.remove('light-tile');
   if (icon) {
-    preview.innerHTML = `<img src="${icon}" alt="" />`;
+    const img = document.createElement('img');
+    img.src = icon;
+    img.alt = '';
+    preview.appendChild(img);
     // 预制图标是线条图:预览底跟当前颜色(同侧边栏效果);上传图片保持白底。
-    preview.style.background = cfgPresetKey ? document.getElementById('cfg-color').value : '#ffffff';
+    preview.style.background = cfgPresetKey ? color : '#ffffff';
   } else {
-    preview.innerHTML = editingSite ? editingSite.letter : '?';
-    preview.style.background = editingSite ? editingSite.color : '#4d6bfe';
+    preview.textContent = editingSite ? editingSite.letter : '?';
+    preview.style.background = color;
+    if (nearWhiteColor(color)) preview.classList.add('light-tile');
   }
 }
 
 document.getElementById('cfg-upload').addEventListener('click', async () => {
-  const result = await window.chatbox.pickIcon();
+  const result = await runPanelDialog(() => window.chatbox.pickIcon());
   if (result.ok) {
     pendingIcon = result.icon;
     cfgPresetKey = null;
@@ -564,10 +604,12 @@ document.getElementById('cfg-clear-icon').addEventListener('click', () => {
 
 document.getElementById('cfg-fetch').addEventListener('click', async () => {
   if (!editingSite) return;
+  const targetId = editingSite.id;
   const statusEl = document.getElementById('cfg-status');
   statusEl.className = 'status';
   statusEl.textContent = '正在拉取网站图标…';
-  const result = await window.chatbox.fetchIcon(editingSite.id);
+  const result = await window.chatbox.fetchIcon(targetId);
+  if (!editingSite || editingSite.id !== targetId) return;
   if (result.ok) {
     pendingIcon = result.icon;
     editingSite.icon = result.icon;
@@ -621,8 +663,8 @@ document.getElementById('cfg-color').addEventListener('input', () => {
   const color = document.getElementById('cfg-color').value;
   if (cfgPresetKey) {
     pendingIcon = presetIconUrl(cfgPresetKey, color);
-    renderIconPreview();
   }
+  renderIconPreview();
   renderPresetGrid('cfg-presets', color, cfgPresetKey);
 });
 
@@ -669,7 +711,7 @@ document.getElementById('cfg-disable').addEventListener('click', async () => {
 
 document.getElementById('cfg-delete').addEventListener('click', async () => {
   if (!editingSite) return;
-  const result = await window.chatbox.deleteSite(editingSite.id);
+  const result = await runPanelDialog(() => window.chatbox.deleteSite(editingSite.id));
   if (result.ok) window.chatbox.closePanel();
 });
 
@@ -696,10 +738,12 @@ document.getElementById('add-save').addEventListener('click', async () => {
     statusEl.textContent = `已添加「${result.site.name}」。`;
     document.getElementById('add-name').value = '';
     document.getElementById('add-url').value = '';
+    document.getElementById('add-color').value = '#ffffff';
+    markSelectedSwatch('add-swatches', '#ffffff');
     addPendingIcon = null;
     addPresetKey = null;
     addHotkeyValue = '';
-    renderPresetGrid('add-presets', document.getElementById('add-color').value, null);
+    renderPresetGrid('add-presets', '#ffffff', null);
     document.getElementById('add-hotkey').value = displayAccel('');
     document.getElementById('add-open-in-app').checked = false;
     renderAddIconPreview();
@@ -721,20 +765,34 @@ function setLogoDoubleClickUi(value) {
   document.getElementById('logo-dbl-minimize').classList.toggle('active', value === 'minimize');
 }
 
+function setAutoFoldUi(seconds) {
+  const current = [30, 120, 300].includes(Number(seconds)) ? Number(seconds) : 0;
+  for (const val of [0, 30, 120, 300]) {
+    document.getElementById(`auto-fold-${val}`).classList.toggle('active', current === val);
+  }
+}
+
 function renderAddIconPreview() {
   const preview = document.getElementById('add-icon-preview');
+  const color = document.getElementById('add-color').value || '#ffffff';
+  preview.innerHTML = '';
+  preview.classList.remove('light-tile');
   if (addPendingIcon) {
-    preview.innerHTML = `<img src="${addPendingIcon}" alt="" />`;
-    preview.style.background = addPresetKey ? document.getElementById('add-color').value : '#ffffff';
+    const img = document.createElement('img');
+    img.src = addPendingIcon;
+    img.alt = '';
+    preview.appendChild(img);
+    preview.style.background = addPresetKey ? color : '#ffffff';
   } else {
     const name = document.getElementById('add-name').value.trim();
-    preview.innerHTML = name ? name.charAt(0).toUpperCase() : '?';
-    preview.style.background = document.getElementById('add-color').value;
+    preview.textContent = name ? name.charAt(0).toUpperCase() : '?';
+    preview.style.background = color;
+    if (nearWhiteColor(color)) preview.classList.add('light-tile');
   }
 }
 
 document.getElementById('add-upload').addEventListener('click', async () => {
-  const result = await window.chatbox.pickIcon();
+  const result = await runPanelDialog(() => window.chatbox.pickIcon());
   const statusEl = document.getElementById('add-status');
   if (result.ok) {
     addPendingIcon = result.icon;
@@ -778,6 +836,7 @@ document.getElementById('add-clear-icon').addEventListener('click', async () => 
 document.getElementById('add-name').addEventListener('input', renderAddIconPreview);
 document.getElementById('add-color').addEventListener('input', renderAddIconPreview);
 bindHotkeyInputs();
+markSelectedSwatch('add-swatches', document.getElementById('add-color').value);
 renderAddIconPreview();
 renderPresetGrid('add-presets', document.getElementById('add-color').value, null);
 
@@ -892,6 +951,17 @@ for (const [buttonId, value] of [['logo-dbl-close', 'close'], ['logo-dbl-hide', 
   });
 }
 
+document.getElementById('fold-triangle-always').addEventListener('change', async (event) => {
+  await window.chatbox.setAlwaysShowFoldTriangle(event.target.checked);
+});
+
+for (const seconds of [0, 30, 120, 300]) {
+  document.getElementById(`auto-fold-${seconds}`).addEventListener('click', async () => {
+    const result = await window.chatbox.setAutoFoldInactiveSeconds(seconds);
+    if (result.ok) setAutoFoldUi(result.autoFoldInactiveSeconds);
+  });
+}
+
 let updateInfo = null;
 
 async function runUpdateCheck() {
@@ -938,12 +1008,24 @@ document.getElementById('update-browser').addEventListener('click', () => window
 
 window.chatbox.onUpdateProgress((info) => {
   const updateStatus = document.getElementById('update-status');
-  if (info.phase === 'download') updateStatus.textContent = `下载中 ${info.percent}%…`;
-  else if (info.phase === 'installing') updateStatus.textContent = '校验完成,启动安装器…';
+  if (info.phase === 'download') {
+    updateStatus.className = 'status';
+    updateStatus.textContent = `下载中 ${info.percent}%…`;
+  } else if (info.phase === 'installing') {
+    updateStatus.className = 'status';
+    updateStatus.textContent = '校验完成,启动安装器…';
+  } else if (info.phase === 'error') {
+    updateStatus.className = 'status error';
+    updateStatus.textContent = info.error || '更新失败,请手动下载安装。';
+    document.getElementById('update-actions').classList.remove('hidden');
+  }
 });
 
 document.getElementById('check-update').addEventListener('click', runUpdateCheck);
-window.chatbox.onCheckUpdate(runUpdateCheck);
+window.chatbox.onCheckUpdate(() => {
+  selectSettingsTab('about');
+  runUpdateCheck();
+});
 
 document.getElementById('auto-launch').addEventListener('change', async (event) => {
   await window.chatbox.setAutoLaunch(event.target.checked);
@@ -1023,12 +1105,12 @@ document.getElementById('sync-enabled').addEventListener('change', async (event)
 document.getElementById('sync-auto').addEventListener('change', async (event) => {
   const wanted = event.target.checked;
   if (wanted) {
-    const confirmResult = await window.chatbox.confirmDanger({
+    const confirmResult = await runPanelDialog(() => window.chatbox.confirmDanger({
       title: '开启自动同步',
       message: '确定开启自动同步吗?',
       detail: '开启后,本机配置变更会在后台自动上传到云端(覆盖云端旧配置),并定期拉取远端更新覆盖本机。若本机是全新空配置,可能覆盖云端已有配置。建议先手动上传 / 拉取确认内容。',
       confirmLabel: '开启自动同步'
-    });
+    }));
     if (!confirmResult.ok) {
       event.target.checked = false;
       return;
@@ -1045,12 +1127,12 @@ document.getElementById('sync-auto').addEventListener('change', async (event) =>
 
 document.getElementById('sync-upload').addEventListener('click', async () => {
   const statusEl = document.getElementById('sync-status');
-  const confirmResult = await window.chatbox.confirmDanger({
+  const confirmResult = await runPanelDialog(() => window.chatbox.confirmDanger({
     title: '上传到云端',
     message: '确定上传本机配置到云端吗?',
     detail: '上传会用本机配置覆盖云端已有配置。若本机是全新空配置,云端原有配置将被覆盖。建议先「从云端拉取」确认内容。',
     confirmLabel: '上传到云端'
-  });
+  }));
   if (!confirmResult.ok) return;
   statusEl.className = 'status';
   statusEl.textContent = '上传中…';
@@ -1082,7 +1164,10 @@ document.addEventListener('keydown', (event) => {
     window.chatbox.closePanel();
   }
 });
-window.addEventListener('blur', () => window.chatbox.closePanel());
+window.addEventListener('blur', () => {
+  if (activeDialogCount > 0 || Date.now() < ignoreWindowBlurUntil) return;
+  window.chatbox.closePanel();
+});
 
 document.getElementById('open-ext').addEventListener('click', async () => {
   await window.chatbox.registerHost();

@@ -11,6 +11,11 @@
     <button id="logo-btn" class="logo" title="单击切换标题栏 · 双击关闭/最大化(设置) · 右键菜单 · 按住拖动窗口"><img src="../../../assets/icon.png" alt="ChatBox" /></button>
     <span class="app-name">ChatBox</span>
   </div>
+  <button id="fold-inactive-btn" class="fold-inactive-btn" title="收起/展开不活动应用">
+    <svg viewBox="0 0 16 8" width="14" height="7" aria-hidden="true">
+      <path d="M2 1.5 L14 1.5 L8 6.8 Z" fill="currentColor" />
+    </svg>
+  </button>
   <div class="brand-divider"></div>
   <div id="sites"></div>
   <button id="add-btn" class="add-btn" title="添加站点">
@@ -49,6 +54,7 @@
   </div>
 
   <script src="../common/theme.js"></script>
+  <script src="../../shared/hotkeys.js"></script>
   <script src="sidebar.js"></script>
 </body>
 </html>

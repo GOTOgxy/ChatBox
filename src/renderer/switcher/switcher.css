@@ -63,6 +63,11 @@ body {
   font-weight: 700;
 }
 
+.icon.light-tile {
+  color: #1f2328;
+  border: 1px solid var(--border-input);
+}
+
 .name { font-size: 11px; }
 
 .num {

@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('chatbox', {
   onAccentUpdate: (callback) => ipcRenderer.on('accent:update', (_event, data) => callback(data)),
   onThemeUpdate: (callback) => ipcRenderer.on('theme:update', (_event, data) => callback(data)),
   onDownloadsUpdate: (callback) => ipcRenderer.on('downloads:update', (_event, data) => callback(data)),
+  onFoldState: (callback) => ipcRenderer.on('sidebar:fold-state', (_event, data) => callback(data)),
+  toggleFoldInactive: () => ipcRenderer.send('sidebar:toggle-fold-inactive'),
   activate: (id) => ipcRenderer.send('site:activate', id),
   openExternal: (id) => ipcRenderer.send('site:open-external', id),
   reload: (id) => ipcRenderer.send('site:reload', id),

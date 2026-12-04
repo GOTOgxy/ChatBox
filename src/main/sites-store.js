@@ -54,7 +54,7 @@ function normalizeSite(site) {
     name: String(site.name || hostname || site.id),
     url,
     domains,
-    color: site.color || '#4d6bfe',
+    color: site.color || '#ffffff',
     letter: site.letter || String(site.name || hostname || '?').charAt(0).toUpperCase(),
     icon: site.icon || '',
     enabled: site.enabled !== false,
@@ -75,7 +75,7 @@ function registrableDomain(hostname) {
 function ensureRootDomain(site) {
   try {
     const root = registrableDomain(new URL(site.url).hostname);
-    if (root && !site.domains.some((entry) => entry.replace(/^\./, '') === root)) {
+    if (root && !site.domains.some((entry) => typeof entry === 'string' && entry.replace(/^\./, '') === root)) {
       site.domains.push(root);
     }
   } catch {
@@ -103,7 +103,12 @@ function load() {
     }
   } catch {
   }
-  return DEFAULT_SITES.map((site) => ensureRootDomain(normalizeSite({ ...site, enabled: true })));
+  const defaults = DEFAULT_SITES.map((site) => ensureRootDomain(normalizeSite({ ...site, enabled: true })));
+  try {
+    save(defaults);
+  } catch {
+  }
+  return defaults;
 }
 
 function save(sites) {

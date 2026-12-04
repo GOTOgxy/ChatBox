@@ -55,6 +55,8 @@ contextBridge.exposeInMainWorld('chatbox', {
   onSidebarVisibility: (callback) => ipcRenderer.on('sidebar:visibility', (_event, data) => callback(data)),
   onTitlebarMode: (callback) => ipcRenderer.on('titlebar:mode', (_event, data) => callback(data)),
   setCornerButton: (enabled) => ipcRenderer.invoke('settings:set-corner-button', enabled),
+  setAlwaysShowFoldTriangle: (enabled) => ipcRenderer.invoke('settings:set-fold-triangle-always', enabled),
+  setAutoFoldInactiveSeconds: (seconds) => ipcRenderer.invoke('settings:set-auto-fold-seconds', seconds),
   resetUi: () => ipcRenderer.invoke('settings:reset-ui'),
   setGpu: (enabled) => ipcRenderer.invoke('settings:set-gpu', enabled),
   downloadsList: () => ipcRenderer.invoke('downloads:list'),

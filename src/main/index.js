@@ -18,6 +18,7 @@ const {
   dialog
 } = require('electron');
 const uaHints = require('../shared/ua-hints');
+const hotkeyUtil = require('../shared/hotkeys');
 const configStore = require('./config');
 const sitesStore = require('./sites-store');
 const nativeHost = require('./native-host');
@@ -28,7 +29,7 @@ const downloads = require('./downloads');
 const iconFetch = require('./mechanisms/icon-fetch');
 require('./mechanisms/login-import');
 
-const startHidden = process.argv.includes('--hidden');
+let startHidden = process.argv.includes('--hidden');
 
 const RENDER_PREF_FILE = 'render-mode.json';
 function renderPrefPath() {
@@ -101,12 +102,16 @@ let nextWindowId = 1;
 let defaultWindowId = null;
 let lastFocusedWindowId = null;
 let switcherWindow = null;
+let switcherReady = false;
+let pendingSwitcherPayload = null;
 let switcherOwnerId = null;
 let panelWindow = null;
 let panelView = null;
 let panelReady = false;
 let pendingPanelPayload = null;
 let panelOwnerId = null;
+let panelModalDepth = 0;
+let panelBlurIgnoreUntil = 0;
 let tray = null;
 let config = null;
 let sites = [];
@@ -204,6 +209,7 @@ function hotkeysForWindow(ctx) {
     switcher: config.switcherHotkey,
     showApp: ctx && !ctx.isDefault ? (ctx.showAppHotkey || '') : config.showAppHotkey,
     sidebar: config.sidebarHotkey,
+    foldInactive: config.foldInactiveHotkey,
     sites: { ...config.siteHotkeys },
     isDefaultWindow: !ctx || ctx.isDefault
   };
@@ -226,10 +232,15 @@ function broadcastSites() {
     sendToCorner(ctx, 'corner:sites', cornerSitesPayload(ctx));
   }
   if (switcherWindow && !switcherWindow.isDestroyed()) {
-    const switcherView = switcherWindow.contentView.children[0];
-    if (switcherView && !switcherView.webContents.isDestroyed()) {
-      const owner = windows.get(switcherOwnerId) || getActiveOrDefaultWindow();
-      switcherView.webContents.send('switcher:sites', { sites: switcherData(owner) });
+    const owner = windows.get(switcherOwnerId) || getActiveOrDefaultWindow();
+    const payload = { sites: switcherData(owner) };
+    if (switcherReady) {
+      const switcherView = switcherWindow.contentView.children[0];
+      if (switcherView && !switcherView.webContents.isDestroyed()) {
+        switcherView.webContents.send('switcher:sites', payload);
+      }
+    } else if (pendingSwitcherPayload) {
+      pendingSwitcherPayload.sites = payload.sites;
     }
   }
 }
@@ -282,25 +293,52 @@ function siteSession(site) {
   return session.fromPartition(`persist:${site.id}`);
 }
 
+const proxyConfiguredPartitions = new Set();
+
+async function applyPartitionProxy(ses, partitionKey) {
+  if (config.proxyMode === 'custom' && config.proxyRules) {
+    await ses.setProxy({ mode: 'fixed_servers', proxyRules: effectiveProxyRules() });
+  } else if (config.proxyMode === 'direct') {
+    await ses.setProxy({ mode: 'direct' });
+  } else {
+    await ses.setProxy({ mode: 'system' });
+  }
+  proxyConfiguredPartitions.add(partitionKey);
+}
+
 async function applyProxy() {
+  proxyConfiguredPartitions.clear();
   const partitions = ['', ...sites.map((site) => `persist:${site.id}`)];
   for (const partition of partitions) {
     const ses = partition ? session.fromPartition(partition) : session.defaultSession;
-    if (config.proxyMode === 'custom' && config.proxyRules) {
-      await ses.setProxy({ mode: 'fixed_servers', proxyRules: effectiveProxyRules() });
-    } else if (config.proxyMode === 'direct') {
-      await ses.setProxy({ mode: 'direct' });
-    } else {
-      await ses.setProxy({ mode: 'system' });
-    }
+    await applyPartitionProxy(ses, partition);
   }
+}
+
+function encodeProxyPass(plain) {
+  if (safeStorage.isEncryptionAvailable()) {
+    return 'enc:' + safeStorage.encryptString(String(plain)).toString('base64');
+  }
+  return 'plain:' + Buffer.from(String(plain), 'utf8').toString('base64');
 }
 
 function proxyPassword() {
   if (!config.proxyPassEnc) return '';
+  const stored = String(config.proxyPassEnc);
+  if (stored.startsWith('plain:')) {
+    return Buffer.from(stored.slice(6), 'base64').toString('utf8');
+  }
+  const raw = stored.startsWith('enc:') ? stored.slice(4) : stored;
   try {
-    return safeStorage.decryptString(Buffer.from(config.proxyPassEnc, 'base64'));
+    return safeStorage.decryptString(Buffer.from(raw, 'base64'));
   } catch {
+    if (!stored.startsWith('enc:') && !safeStorage.isEncryptionAvailable()) {
+      try {
+        return Buffer.from(raw, 'base64').toString('utf8');
+      } catch {
+        return '';
+      }
+    }
     return '';
   }
 }
@@ -324,18 +362,14 @@ function parseProxyRules(rules) {
 }
 
 function attachProxyAuth() {
-  const handler = (event, webContents, request, authInfo, callback) => {
-    if (authInfo.isProxy && config.proxyMode === 'custom' && config.proxyUser) {
+  if (app.__chatboxProxyAuth) return;
+  app.__chatboxProxyAuth = true;
+  app.on('login', (event, _webContents, _details, authInfo, callback) => {
+    if (authInfo && authInfo.isProxy && config.proxyMode === 'custom' && config.proxyUser) {
       event.preventDefault();
       callback(config.proxyUser, proxyPassword());
     }
-  };
-  const sessions = [session.defaultSession, ...sites.map((site) => session.fromPartition(`persist:${site.id}`))];
-  for (const ses of sessions) {
-    if (ses.__chatboxProxyAuth) ses.removeListener('login', ses.__chatboxProxyAuth);
-    ses.__chatboxProxyAuth = handler;
-    ses.on('login', handler);
-  }
+  });
 }
 
 // 引擎 UA-CH 元数据快照:启动早期用隐藏探针页读一次。Electron 自身的品牌列表
@@ -381,27 +415,32 @@ async function probeEngineUAData() {
         } catch (e) { return null; }
       })()`);
     })();
+    read.catch(() => null);
     engineUAData = await Promise.race([read, new Promise((resolve) => setTimeout(() => resolve(null), 6000))]);
     console.log('[ua] engine UA-CH:', engineUAData ? '探针 OK ' + JSON.stringify(engineUAData.brands) : '探针失败/超时,使用回退值');
     // 同页顺带自检 WebGPU/Turnstile 关注特征:真实浏览器有 adapter,null 会被风控重点扣分
-    try {
-      const gpu = await probe.webContents.executeJavaScript(`(async () => {
-        const r = {};
-        try { const a = await navigator.gpu.requestAdapter(); r.adapter = a ? 'OK' : 'null'; } catch (e) { r.adapter = 'err'; }
-        try {
-          const c = document.createElement('canvas');
-          const gl = c.getContext('webgl2');
-          const ex = gl && gl.getExtension('WEBGL_debug_renderer_info');
-          r.webgl = ex ? String(gl.getParameter(ex.UNMASKED_RENDERER_WEBGL)).slice(0, 90) : (gl ? 'masked' : 'none');
-        } catch (e) {}
-        return JSON.stringify(r);
-      })()`);
-      console.log('[ua] selfcheck:', gpu);
-    } catch (e) {}
+    if (engineUAData && probe && !probe.webContents.isDestroyed()) {
+      try {
+        const selfCheck = probe.webContents.executeJavaScript(`(async () => {
+          const r = {};
+          try { const a = await navigator.gpu.requestAdapter(); r.adapter = a ? 'OK' : 'null'; } catch (e) { r.adapter = 'err'; }
+          try {
+            const c = document.createElement('canvas');
+            const gl = c.getContext('webgl2');
+            const ex = gl && gl.getExtension('WEBGL_debug_renderer_info');
+            r.webgl = ex ? String(gl.getParameter(ex.UNMASKED_RENDERER_WEBGL)).slice(0, 90) : (gl ? 'masked' : 'none');
+          } catch (e) {}
+          return JSON.stringify(r);
+        })()`);
+        selfCheck.catch(() => null);
+        const gpu = await Promise.race([selfCheck, new Promise((resolve) => setTimeout(() => resolve('timeout'), 2000))]);
+        console.log('[ua] selfcheck:', gpu);
+      } catch (e) {}
+    }
   } catch (e) {
     console.log('[ua] probe error:', (e && e.message) || e);
   } finally {
-    if (probe) probe.webContents.close();
+    if (probe && !probe.webContents.isDestroyed()) probe.webContents.close();
     if (server) server.close();
   }
 }
@@ -579,15 +618,11 @@ function openSiteDevTools(id, ctx = getActiveOrDefaultWindow()) {
 }
 
 function createSiteView(ctx, site) {
+  const partitionKey = `persist:${site.id}`;
   const partition = siteSession(site);
   partition.setUserAgent(chromeUserAgent());
   attachClientHints(partition);
   attachStealth(partition);
-  if (config.proxyMode === 'custom' && config.proxyRules) {
-    partition.setProxy({ mode: 'fixed_servers', proxyRules: effectiveProxyRules() }).catch(() => {});
-  } else if (config.proxyMode === 'direct') {
-    partition.setProxy({ mode: 'direct' }).catch(() => {});
-  }
   attachProxyAuth();
   downloads.attach(partition);
   const view = new WebContentsView({
@@ -645,10 +680,20 @@ function createSiteView(ctx, site) {
     const matched = matchSiteForUrl(url);
     if (!matched || matched.id === site.id) return;
     if (owner) jumpToMatched(owner, matched, url);
-    if (view.webContents.navigationHistory.canGoBack()) view.webContents.navigationHistory.goBack();
-    else view.webContents.loadURL(site.url);
+    if (view.webContents.navigationHistory.canGoBack()) {
+      view.webContents.navigationHistory.goBack();
+    } else {
+      const now = Date.now();
+      if (!view.__lastRedirectBackAt || now - view.__lastRedirectBackAt > 5000) {
+        view.__lastRedirectBackAt = now;
+        view.webContents.loadURL(site.url);
+      } else {
+        view.webContents.loadURL('about:blank');
+      }
+    }
   });
   view.webContents.on('did-finish-load', () => {
+    view.__failRetries = 0;
     const current = siteById(site.id);
     if (current && !current.icon) tryFetchFavicon(site.id);
     applyDragStripToView(view);
@@ -662,11 +707,14 @@ function createSiteView(ctx, site) {
   });
   view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
+    const retries = (view.__failRetries || 0) + 1;
+    view.__failRetries = retries;
+    if (retries > 3) return;
     setTimeout(() => {
       if (!view.webContents.isDestroyed() && view.webContents.getURL() === validatedURL) {
         view.webContents.reload();
       }
-    }, 1500);
+    }, 1500 * retries);
   });
   view.webContents.on('page-title-updated', (_event, title) => {
     const match = title.match(/^\((\d+)\)/);
@@ -675,7 +723,10 @@ function createSiteView(ctx, site) {
   });
   const syncUrl = () => {
     const owner = findWindowByView(view);
-    if (owner && owner.titlebarWindow && !owner.titlebarWindow.isDestroyed() && owner.titlebarWindow.isVisible() && owner.activeSiteId === site.id) {
+    const titlebarVisible = owner && (owner.titlebarMode === 'docked'
+      ? owner.dockedTitlebarVisible
+      : (owner.titlebarWindow && !owner.titlebarWindow.isDestroyed() && owner.titlebarWindow.isVisible()));
+    if (owner && titlebarVisible && owner.titlebarView && !owner.titlebarView.webContents.isDestroyed() && owner.activeSiteId === site.id) {
       owner.titlebarView.webContents.send('titlebar:url', { url: view.webContents.getURL() });
     }
   };
@@ -706,7 +757,13 @@ function createSiteView(ctx, site) {
     ]);
     if (owner && owner.win && !owner.win.isDestroyed()) menu.popup({ window: owner.win });
   });
-  view.webContents.loadURL(site.url);
+  if (proxyConfiguredPartitions.has(partitionKey)) {
+    view.webContents.loadURL(site.url);
+  } else {
+    applyPartitionProxy(partition, partitionKey).catch(() => {}).finally(() => {
+      if (!view.webContents.isDestroyed()) view.webContents.loadURL(site.url);
+    });
+  }
   ctx.siteViews.set(site.id, view);
   return view;
 }
@@ -715,7 +772,10 @@ async function tryFetchFavicon(id) {
   const site = siteById(id);
   if (!site) return { ok: false };
   const targetCtx = getActiveOrDefaultWindow();
-  if (!findAnySiteView(id) && targetCtx) createSiteView(targetCtx, site);
+  if (!findAnySiteView(id) && targetCtx) {
+    createSiteView(targetCtx, site);
+    broadcastOpened(targetCtx);
+  }
   const result = await mechanisms.run('icon-fetch', {
     site,
     getView: (siteId) => findAnySiteView(siteId)
@@ -803,6 +863,7 @@ function setSidebarHidden(ctx, hidden) {
   }
   ctx.sidebarOverlay = false;
   ctx.edgeDwell = 0;
+  if (ctx.sidebarHidden) stopSidebarResize(ctx);
   ensureSidebarOnTop(ctx);
   layoutViews(ctx);
   syncCornerButton(ctx);
@@ -817,11 +878,75 @@ function setSidebarHidden(ctx, hidden) {
 
 function setSidebarResizable(enabled) {
   config.sidebarResizable = Boolean(enabled);
+  if (!config.sidebarResizable) stopSidebarResize();
   configStore.save(config);
   for (const ctx of windows.values()) {
     sendToSidebar(ctx, 'sidebar:resizable', { enabled: config.sidebarResizable });
   }
   return { ok: true, sidebarResizable: config.sidebarResizable };
+}
+
+function normalizeAutoFoldSeconds(value) {
+  const num = Number(value);
+  return [30, 120, 300].includes(num) ? num : 0;
+}
+
+function sendFoldState(ctx) {
+  sendToSidebar(ctx, 'sidebar:fold-state', {
+    folded: Boolean(ctx && ctx.inactiveAppsFolded),
+    alwaysShowTriangle: Boolean(ctx && ctx.alwaysShowFoldTriangle)
+  });
+}
+
+function scheduleAutoFold(ctx) {
+  if (!ctx) return;
+  if (ctx.autoFoldTimer) {
+    clearTimeout(ctx.autoFoldTimer);
+    ctx.autoFoldTimer = null;
+  }
+  if (!ctx.win || ctx.win.isDestroyed()) return;
+  if (!ctx.autoFoldInactiveSeconds || ctx.inactiveAppsFolded) return;
+  ctx.autoFoldTimer = setTimeout(() => {
+    ctx.autoFoldTimer = null;
+    if (!ctx.win || ctx.win.isDestroyed() || ctx.inactiveAppsFolded || !ctx.autoFoldInactiveSeconds) return;
+    setInactiveAppsFolded(ctx, true);
+  }, ctx.autoFoldInactiveSeconds * 1000);
+}
+
+function setInactiveAppsFolded(ctx, folded) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return { ok: false };
+  ctx.inactiveAppsFolded = Boolean(folded);
+  sendFoldState(ctx);
+  scheduleAutoFold(ctx);
+  return { ok: true, inactiveAppsFolded: ctx.inactiveAppsFolded };
+}
+
+function setAlwaysShowFoldTriangle(ctx, enabled) {
+  const value = Boolean(enabled);
+  if (ctx) {
+    ctx.alwaysShowFoldTriangle = value;
+    sendFoldState(ctx);
+  }
+  if (!ctx || ctx.isDefault) {
+    config.alwaysShowFoldTriangle = value;
+    configStore.save(config);
+    sync.schedulePush();
+  }
+  return { ok: true, alwaysShowFoldTriangle: value };
+}
+
+function setAutoFoldInactiveSeconds(ctx, seconds) {
+  const value = normalizeAutoFoldSeconds(seconds);
+  if (ctx) {
+    ctx.autoFoldInactiveSeconds = value;
+    scheduleAutoFold(ctx);
+  }
+  if (!ctx || ctx.isDefault) {
+    config.autoFoldInactiveSeconds = value;
+    configStore.save(config);
+    sync.schedulePush();
+  }
+  return { ok: true, autoFoldInactiveSeconds: value };
 }
 
 // 隐藏侧边栏时,鼠标贴窗口左缘停留片刻即浮出侧边栏(overlay);移开自动收起。
@@ -1095,7 +1220,7 @@ function clampBoundsToVisibleDisplay(bounds, targetDisplay) {
 
 // 窗口若已不在任何可见屏内,搬回光标所在屏(用户正看着的那块);默认窗口落盘新坐标。
 function ensureWindowOnScreen(ctx) {
-  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  if (!ctx || !ctx.win || ctx.win.isDestroyed() || ctx.win.isMinimized()) return;
   const current = ctx.win.getBounds();
   const target = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const fixed = clampBoundsToVisibleDisplay(current, target);
@@ -1200,8 +1325,9 @@ function activateSite(ctx, id, { focus = true, allowHidden = false } = {}) {
     view.webContents.setZoomFactor(getSiteZoom(id));
     view.webContents.setAudioMuted(Boolean(ctx.muted));
     if (ctx.win.isVisible()) view.webContents.invalidate();
+    if (focus) view.webContents.focus();
   }
-  if (focus) view.webContents.focus();
+  scheduleAutoFold(ctx);
   const index = ctx.recentOrder.indexOf(id);
   if (index !== -1) ctx.recentOrder.splice(index, 1);
   ctx.recentOrder.unshift(id);
@@ -1236,7 +1362,7 @@ function closeSiteView(ctx, id) {
     ctx.win.contentView.removeChildView(view);
   }
   ctx.siteViews.delete(id);
-  view.webContents.close();
+  if (!view.webContents.isDestroyed()) view.webContents.close();
   broadcastUnread(id, '');
   if (ctx.activeSiteId === id) {
     ctx.activeSiteId = null;
@@ -1278,6 +1404,7 @@ function showBlank(ctx) {
   broadcastOpened(ctx);
   layoutViews(ctx);
   syncCornerButton(ctx);
+  scheduleAutoFold(ctx);
   rebuildTrayMenu();
 }
 
@@ -1341,18 +1468,35 @@ function isSiteHomeUrl(site, url) {
   return Boolean(a) && a === norm(site.url);
 }
 
-// 统一跳转入口:切到命中 APP(未打开则打开),地址比注册首页更深时在其分区内继续导航。
+// 按优先级解析跳转目标窗口:
+// 1. 触发跳转的当前窗口已打开该 APP -> 留在当前窗口;
+// 2. 否则按窗口打开顺序(默认窗第一,其余按 id 递增)找第一个已打开该 APP 的窗口;
+// 3. 所有窗口均未打开 -> 回到当前窗口新建该 APP 并跳转。
+function resolveJumpTargetWindow(sourceCtx, siteId) {
+  if (sourceCtx && sourceCtx.win && !sourceCtx.win.isDestroyed() && sourceCtx.siteViews.has(siteId)) {
+    return sourceCtx;
+  }
+  const ordered = Array.from(windows.values())
+    .filter((w) => w && w.win && !w.win.isDestroyed())
+    .sort((a, b) => (a.isDefault === b.isDefault ? a.id - b.id : (a.isDefault ? -1 : 1)));
+  return ordered.find((w) => w.siteViews.has(siteId)) || sourceCtx;
+}
+
+// 统一跳转入口:优先命中本窗或已打开该 APP 的窗口并切过去,地址比注册首页更深时在其分区内继续导航。
 function jumpToMatched(ctx, matched, url) {
-  if (!ctx) return;
-  activateSite(ctx, matched.id);
-  const target = ctx.siteViews.get(matched.id);
+  if (!ctx || !matched) return;
+  const targetCtx = resolveJumpTargetWindow(ctx, matched.id);
+  if (!targetCtx || !targetCtx.win || targetCtx.win.isDestroyed()) return;
+  if (targetCtx !== ctx) showWindow(targetCtx);
+  activateSite(targetCtx, matched.id);
+  const target = targetCtx.siteViews.get(matched.id);
   if (target && !isSiteHomeUrl(matched, url)) target.webContents.loadURL(url);
 }
 
 function showWindow(ctx = getDefaultWindow()) {
   if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
-  ensureWindowOnScreen(ctx);
   if (ctx.win.isMinimized()) ctx.win.restore();
+  ensureWindowOnScreen(ctx);
   const wasVisible = ctx.win.isVisible();
   ctx.win.show();
   ctx.win.focus();
@@ -1475,6 +1619,10 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
     showAppHotkey: '',
     alwaysOnTop: false,
     muted: false,
+    inactiveAppsFolded: false,
+    alwaysShowFoldTriangle: Boolean(config.alwaysShowFoldTriangle),
+    autoFoldInactiveSeconds: normalizeAutoFoldSeconds(config.autoFoldInactiveSeconds),
+    autoFoldTimer: null,
     cornerExpandedHeight: 0,
     repaintFollowupTimers: [],
     lastNudgeAt: 0,
@@ -1545,6 +1693,10 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
   });
   win.on('closed', () => {
     clearTimeout(boundsTimer);
+    if (ctx.autoFoldTimer) {
+      clearTimeout(ctx.autoFoldTimer);
+      ctx.autoFoldTimer = null;
+    }
     stopDockedDrag(ctx);
     stopSidebarResize(ctx);
     for (const timer of ctx.repaintFollowupTimers) clearTimeout(timer);
@@ -1588,9 +1740,11 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
       accentColor: config.accentColor,
       theme: config.theme || 'dark',
       sidebarResizable: Boolean(config.sidebarResizable),
+      inactiveAppsFolded: Boolean(ctx.inactiveAppsFolded),
+      alwaysShowFoldTriangle: Boolean(ctx.alwaysShowFoldTriangle),
       opened: Array.from(ctx.siteViews.keys())
     });
-    if (show) {
+    if (show && !win.isDestroyed()) {
       win.show();
       win.focus();
       lastFocusedWindowId = ctx.id;
@@ -1601,6 +1755,7 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
   ensureSidebarOnTop(ctx);
   layoutViews(ctx);
   syncCornerButton(ctx);
+  scheduleAutoFold(ctx);
   rebuildTrayMenu();
   return ctx;
 }
@@ -1694,6 +1849,8 @@ function switcherData(ctx = getActiveOrDefaultWindow()) {
 }
 
 function createSwitcherWindow() {
+  switcherReady = false;
+  pendingSwitcherPayload = null;
   switcherWindow = new BaseWindow({
     width: 560,
     height: 150,
@@ -1720,17 +1877,30 @@ function createSwitcherWindow() {
   view.webContents.loadFile(path.join(ROOT, 'src', 'renderer', 'switcher', 'index.html'));
   view.webContents.on('blur', hideSwitcher);
   switcherWindow.on('blur', hideSwitcher);
+  switcherWindow.on('closed', () => {
+    switcherWindow = null;
+    switcherReady = false;
+    pendingSwitcherPayload = null;
+  });
+}
+
+function flushSwitcherPayload() {
+  if (!pendingSwitcherPayload || !switcherWindow || switcherWindow.isDestroyed()) return;
+  const view = switcherWindow.contentView.children[0];
+  if (!view || view.webContents.isDestroyed()) return;
+  view.webContents.send('switcher:show', pendingSwitcherPayload);
+  pendingSwitcherPayload = null;
 }
 
 function toggleSwitcher() {
-  if (!switcherWindow) createSwitcherWindow();
+  if (!switcherWindow || switcherWindow.isDestroyed()) createSwitcherWindow();
   if (switcherWindow.isVisible()) {
     hideSwitcher();
     return;
   }
   const owner = getFocusedWindow() || getActiveOrDefaultWindow();
   switcherOwnerId = owner ? owner.id : defaultWindowId;
-  const display = owner && owner.win && !owner.win.isDestroyed() && owner.win.isVisible()
+  const display = owner && owner.win && !owner.win.isDestroyed() && owner.win.isVisible() && !owner.win.isMinimized()
     ? screen.getDisplayMatching(owner.win.getBounds())
     : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const area = display.workArea;
@@ -1739,17 +1909,18 @@ function toggleSwitcher() {
     Math.round(area.x + (area.width - bounds.width) / 2),
     Math.round(area.y + area.height * 0.32)
   );
-  const view = switcherWindow.contentView.children[0];
-  view.webContents.send('switcher:show', {
+  pendingSwitcherPayload = {
     sites: switcherData(owner),
     active: owner ? owner.activeSiteId : null,
     theme: config.theme || 'dark'
-  });
+  };
+  if (switcherReady) flushSwitcherPayload();
   switcherWindow.show();
   switcherWindow.setAlwaysOnTop(true, 'pop-up-menu');
   switcherWindow.moveTop();
   switcherWindow.focus();
-  view.webContents.focus();
+  const view = switcherWindow.contentView.children[0];
+  if (view && !view.webContents.isDestroyed()) view.webContents.focus();
 }
 
 function hideSwitcher() {
@@ -1793,12 +1964,17 @@ function ensurePanelWindow() {
   const bounds = panelWindow.getContentBounds();
   panelView.setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height });
   panelView.webContents.loadFile(path.join(ROOT, 'src', 'renderer', 'panel', 'index.html'));
-  panelWindow.on('blur', hidePanel);
+  panelWindow.on('blur', () => {
+    if (panelModalDepth > 0 || Date.now() < panelBlurIgnoreUntil) return;
+    hidePanel();
+  });
   panelWindow.on('closed', () => {
     panelWindow = null;
     panelView = null;
     panelReady = false;
     pendingPanelPayload = null;
+    panelModalDepth = 0;
+    panelBlurIgnoreUntil = 0;
   });
 }
 
@@ -1831,7 +2007,9 @@ function openPanel(mode, extra = {}, ownerCtx = getActiveOrDefaultWindow()) {
   const currentSize = panelWindow.getContentBounds();
   if (currentSize.width !== targetSize.width || currentSize.height !== targetSize.height) {
     panelWindow.setContentSize(targetSize.width, targetSize.height);
-    panelView.setBounds({ x: 0, y: 0, width: targetSize.width, height: targetSize.height });
+    if (panelView && !panelView.webContents.isDestroyed()) {
+      panelView.setBounds({ x: 0, y: 0, width: targetSize.width, height: targetSize.height });
+    }
   }
   positionPanelWindow();
   pendingPanelPayload = {
@@ -1848,12 +2026,39 @@ function openPanel(mode, extra = {}, ownerCtx = getActiveOrDefaultWindow()) {
   panelWindow.setAlwaysOnTop(true, 'pop-up-menu');
   panelWindow.moveTop();
   panelWindow.focus();
-  panelView.webContents.focus();
+  if (panelView && !panelView.webContents.isDestroyed()) panelView.webContents.focus();
 }
 
-function hidePanel() {
+function hidePanel({ force = false } = {}) {
+  if (!force && panelModalDepth > 0) return;
   if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) {
     panelWindow.hide();
+  }
+}
+
+function panelDialogParent(fallbackCtx) {
+  if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) return panelWindow;
+  if (fallbackCtx && fallbackCtx.win && !fallbackCtx.win.isDestroyed()) return fallbackCtx.win;
+  const def = getDefaultWindow();
+  return def && def.win && !def.win.isDestroyed() ? def.win : undefined;
+}
+
+async function withPanelDialog(task) {
+  const hadVisiblePanel = Boolean(panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible());
+  panelModalDepth += 1;
+  try {
+    return await task();
+  } finally {
+    panelModalDepth = Math.max(0, panelModalDepth - 1);
+    if (hadVisiblePanel && panelModalDepth === 0) {
+      panelBlurIgnoreUntil = Date.now() + 300;
+      if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible()) {
+        panelWindow.focus();
+        if (panelView && !panelView.webContents.isDestroyed()) {
+          panelView.webContents.focus();
+        }
+      }
+    }
   }
 }
 
@@ -1910,7 +2115,8 @@ function ensureTitlebarWindow(ctx) {
     });
     tw.on('blur', () => hideTitlebar(ctx));
     tw.on('resize', () => {
-      if (!ctx.titlebarWindow || ctx.titlebarWindow.isDestroyed() || !ctx.titlebarView) return;
+      if (ctx.titlebarMode === 'docked') return;
+      if (!ctx.titlebarWindow || ctx.titlebarWindow.isDestroyed() || !ctx.titlebarView || ctx.titlebarView.webContents.isDestroyed()) return;
       const bounds = ctx.titlebarWindow.getContentBounds();
       ctx.titlebarView.setBounds({ x: 0, y: 0, width: bounds.width, height: 56 });
     });
@@ -1952,10 +2158,18 @@ function attachTitlebarEvents(ctx) {
     positionFloatingTitlebar(ctx);
   });
   ctx.win.on('hide', () => {
+    stopDockedDrag(ctx);
+    stopSidebarResize(ctx);
     if (ctx.titlebarWindow && !ctx.titlebarWindow.isDestroyed()) ctx.titlebarWindow.hide();
     hideSidebarOverlay(ctx);
   });
+  ctx.win.on('minimize', () => {
+    stopDockedDrag(ctx);
+    stopSidebarResize(ctx);
+  });
   ctx.win.on('blur', () => {
+    stopDockedDrag(ctx);
+    stopSidebarResize(ctx);
     hideSidebarOverlay(ctx);
   });
 }
@@ -1970,7 +2184,7 @@ function pushTitlebarState(ctx) {
     sidebarHidden: Boolean(ctx.sidebarHidden),
     site: siteById(ctx.activeSiteId),
     zoom: getSiteZoom(ctx.activeSiteId),
-    url: activeView ? activeView.webContents.getURL() : ''
+    url: activeView && !activeView.webContents.isDestroyed() ? activeView.webContents.getURL() : ''
   });
 }
 
@@ -2112,87 +2326,34 @@ function stopSidebarResize(ctx = null) {
   }
 }
 
-const INPUT_PUNCT_CODE_MAP = {
-  Minus: '-', Equal: '=', Comma: ',', Period: '.', Slash: '/',
-  Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']',
-  Backslash: '\\', Backquote: '`', IntlBackslash: '\\'
-};
-
-function inputToCanonical(input) {
-  if (!input || input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing) return null;
-  const code = input.code || '';
-  let key = null;
-  if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
-  else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
-  else if (/^Numpad[0-9]$/.test(code)) key = `num${code.slice(6)}`;
-  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) key = code;
-  else if (code === 'Space') key = 'Space';
-  else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'Delete'].includes(code)) key = code;
-  else if (INPUT_PUNCT_CODE_MAP[code]) key = INPUT_PUNCT_CODE_MAP[code];
-  else if (input.key && input.key.length === 1) key = input.key.toUpperCase();
-  if (!key) return null;
-  return {
-    ctrl: Boolean(input.control),
-    alt: Boolean(input.alt),
-    shift: Boolean(input.shift),
-    meta: Boolean(input.meta),
-    key: key.toLowerCase()
-  };
-}
-
-function acceleratorToCanonical(accelerator) {
-  if (!accelerator || typeof accelerator !== 'string') return null;
-  const parts = accelerator.split('+').map((s) => s.trim()).filter(Boolean);
-  if (parts.length < 2) return null;
-  const isMac = process.platform === 'darwin';
-  let ctrl = false, alt = false, shift = false, meta = false, key = null;
-  for (const part of parts) {
-    const lower = part.toLowerCase();
-    if (lower === 'commandorcontrol' || lower === 'cmdorctrl') {
-      if (isMac) meta = true;
-      else ctrl = true;
-    } else if (lower === 'command' || lower === 'cmd') {
-      meta = true;
-    } else if (lower === 'control' || lower === 'ctrl') {
-      ctrl = true;
-    } else if (lower === 'alt' || lower === 'option') {
-      alt = true;
-    } else if (lower === 'shift') {
-      shift = true;
-    } else if (lower === 'super' || lower === 'meta') {
-      meta = true;
-    } else {
-      key = lower;
-    }
-  }
-  if (!key || (!ctrl && !alt && !shift && !meta)) return null;
-  return { ctrl, alt, shift, meta, key };
-}
-
-function canonicalMatches(a, b) {
-  return Boolean(a && b && a.ctrl === b.ctrl && a.alt === b.alt && a.shift === b.shift && a.meta === b.meta && a.key === b.key);
-}
-
 // 窗口内快捷键(侧边栏切换与各站点直达):仅在对应窗口聚焦时由子视图拦截,不占用系统全局快捷键。
 function attachInWindowHotkeys(wc, getOwner = null) {
   if (!wc || wc.__chatboxHotkeysBound) return;
   wc.__chatboxHotkeysBound = true;
   wc.on('before-input-event', (event, input) => {
-    const pressed = inputToCanonical(input);
+    const pressed = hotkeyUtil.inputToCanonical(input, process.platform);
     if (!pressed) return;
     const ctx = (getOwner && getOwner()) || windowByWebContents(wc);
     if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
     if (config.sidebarHotkey) {
-      const sidebarTarget = acceleratorToCanonical(config.sidebarHotkey);
-      if (canonicalMatches(pressed, sidebarTarget)) {
+      const sidebarTarget = hotkeyUtil.acceleratorToCanonical(config.sidebarHotkey, process.platform);
+      if (hotkeyUtil.canonicalMatches(pressed, sidebarTarget)) {
         event.preventDefault();
         setSidebarHidden(ctx, !ctx.sidebarHidden);
         return;
       }
     }
+    if (config.foldInactiveHotkey) {
+      const foldTarget = hotkeyUtil.acceleratorToCanonical(config.foldInactiveHotkey, process.platform);
+      if (hotkeyUtil.canonicalMatches(pressed, foldTarget)) {
+        event.preventDefault();
+        setInactiveAppsFolded(ctx, !ctx.inactiveAppsFolded);
+        return;
+      }
+    }
     for (const site of enabledSites()) {
-      const target = acceleratorToCanonical(config.siteHotkeys[site.id]);
-      if (canonicalMatches(pressed, target)) {
+      const target = hotkeyUtil.acceleratorToCanonical(config.siteHotkeys[site.id], process.platform);
+      if (hotkeyUtil.canonicalMatches(pressed, target)) {
         event.preventDefault();
         activateSite(ctx, site.id);
         return;
@@ -2205,10 +2366,11 @@ function registerShortcuts() {
   globalShortcut.unregisterAll();
   const failed = [];
   const tryRegister = (accelerator, handler, label) => {
-    if (!accelerator) return;
+    const electronAccel = hotkeyUtil.toElectronAccelerator(accelerator, process.platform);
+    if (!electronAccel) return;
     let ok = false;
     try {
-      ok = globalShortcut.register(accelerator, handler);
+      ok = globalShortcut.register(electronAccel, handler);
     } catch {
       ok = false;
     }
@@ -2224,7 +2386,7 @@ function registerShortcuts() {
 }
 
 function inWindowHotkeyConflict(kind, id, accelerator) {
-  const target = acceleratorToCanonical(accelerator);
+  const target = hotkeyUtil.acceleratorToCanonical(accelerator, process.platform);
   if (!target) return Boolean(accelerator);
   const used = [];
   if (config.switcherHotkey) used.push(config.switcherHotkey);
@@ -2233,23 +2395,28 @@ function inWindowHotkeyConflict(kind, id, accelerator) {
     if (accel) used.push(accel);
   }
   if (kind !== 'sidebar' && config.sidebarHotkey) used.push(config.sidebarHotkey);
+  if (kind !== 'foldInactive' && config.foldInactiveHotkey) used.push(config.foldInactiveHotkey);
   for (const site of enabledSites()) {
     if (kind === 'site' && site.id === id) continue;
     if (config.siteHotkeys[site.id]) used.push(config.siteHotkeys[site.id]);
   }
-  return used.some((entry) => canonicalMatches(target, acceleratorToCanonical(entry)));
+  return used.some((entry) => hotkeyUtil.canonicalMatches(target, hotkeyUtil.acceleratorToCanonical(entry, process.platform)));
 }
 
 function setHotkey(ctx, kind, id, accelerator) {
   const owner = ctx || getDefaultWindow();
+  const normalized = accelerator ? hotkeyUtil.normalizeAccelerator(accelerator, process.platform) : '';
+  if (accelerator && !normalized) {
+    return { ok: false, error: 'register-failed', hotkeys: hotkeysForWindow(owner) };
+  }
   if (kind === 'switcher' || kind === 'showApp') {
     const isTemp = kind === 'showApp' && owner && !owner.isDefault;
     const previous = kind === 'switcher'
       ? config.switcherHotkey
       : (isTemp ? owner.showAppHotkey : config.showAppHotkey);
-    if (kind === 'switcher') config.switcherHotkey = accelerator;
-    else if (isTemp) owner.showAppHotkey = accelerator;
-    else config.showAppHotkey = accelerator;
+    if (kind === 'switcher') config.switcherHotkey = normalized;
+    else if (isTemp) owner.showAppHotkey = normalized;
+    else config.showAppHotkey = normalized;
     const failed = registerShortcuts();
     const label = kind === 'switcher' ? 'switcher' : (isTemp ? `showApp:${owner.id}` : 'showApp');
     if (failed.includes(label)) {
@@ -2268,14 +2435,15 @@ function setHotkey(ctx, kind, id, accelerator) {
     else broadcastHotkeys();
     return { ok: true, hotkeys: hotkeysForWindow(owner), conflicts: failed };
   }
-  if (kind === 'sidebar' || (kind === 'site' && siteById(id))) {
-    if (accelerator && inWindowHotkeyConflict(kind, id, accelerator)) {
+  if (kind === 'sidebar' || kind === 'foldInactive' || (kind === 'site' && siteById(id))) {
+    if (normalized && inWindowHotkeyConflict(kind, id, normalized)) {
       return { ok: false, error: 'register-failed', hotkeys: hotkeysForWindow(owner) };
     }
-    if (kind === 'sidebar') config.sidebarHotkey = accelerator;
-    else config.siteHotkeys[id] = accelerator;
+    if (kind === 'sidebar') config.sidebarHotkey = normalized;
+    else if (kind === 'foldInactive') config.foldInactiveHotkey = normalized;
+    else config.siteHotkeys[id] = normalized;
     configStore.save(config);
-    if (kind === 'site') sync.schedulePush();
+    if (kind === 'site' || kind === 'foldInactive') sync.schedulePush();
     broadcastHotkeys();
     return { ok: true, hotkeys: hotkeysForWindow(owner), conflicts: [] };
   }
@@ -2363,10 +2531,7 @@ function rebuildTrayMenu() {
         const target = getActiveOrDefaultWindow();
         if (target) {
           showWindow(target);
-          openPanel('settings', {}, target);
-          if (panelView && !panelView.webContents.isDestroyed()) {
-            panelView.webContents.send('panel:check-update');
-          }
+          openPanel('settings', { tab: 'about', checkUpdate: true }, target);
         }
       }
     },
@@ -2438,6 +2603,11 @@ async function importCookies(skipGoogle, ownerCtx = getActiveOrDefaultWindow()) 
       config.userAgent = aligned;
       configStore.save(config);
       for (const site of enabledSites()) siteSession(site).setUserAgent(aligned);
+      for (const winCtx of windows.values()) {
+        for (const view of winCtx.siteViews.values()) {
+          if (view && !view.webContents.isDestroyed()) view.webContents.setUserAgent(aligned);
+        }
+      }
     }
   });
   // 若同站点在多窗都有开启视图,同步刷新其余窗口的视图使新登录态生效
@@ -2466,6 +2636,10 @@ function setupIpc() {
   });
   ipcMain.on('switcher:pick', (_event, id) => pickFromSwitcher(id));
   ipcMain.on('switcher:hide', hideSwitcher);
+  ipcMain.on('switcher:ready', () => {
+    switcherReady = true;
+    flushSwitcherPayload();
+  });
   ipcMain.on('window:minimize', (event) => {
     const ctx = resolveTargetWindow(event);
     if (ctx && ctx.win && !ctx.win.isDestroyed()) ctx.win.minimize();
@@ -2531,7 +2705,7 @@ function setupIpc() {
   ipcMain.handle('downloads:open', (_event, id) => { downloads.openFile(id); return { ok: true }; });
   ipcMain.handle('downloads:folder', (_event, id) => { downloads.showInFolder(id); return { ok: true }; });
   ipcMain.handle('downloads:remove', (_event, id) => { downloads.remove(id); return { ok: true }; });
-  ipcMain.on('panel:close', hidePanel);
+  ipcMain.on('panel:close', () => hidePanel({ force: true }));
   ipcMain.on('panel:ready', () => {
     panelReady = true;
     flushPanelPayload();
@@ -2547,6 +2721,10 @@ function setupIpc() {
   ipcMain.on('sidebar:toggle', (event) => {
     const ctx = resolveTargetWindow(event);
     if (ctx) setSidebarHidden(ctx, !ctx.sidebarHidden);
+  });
+  ipcMain.on('sidebar:toggle-fold-inactive', (event) => {
+    const ctx = resolveTargetWindow(event);
+    if (ctx) setInactiveAppsFolded(ctx, !ctx.inactiveAppsFolded);
   });
   ipcMain.on('sidebar:resize-start', (event) => {
     const ctx = resolveTargetWindow(event);
@@ -2594,9 +2772,12 @@ function setupIpc() {
           const order = enabledSites();
           const index = order.findIndex((item) => item.id === id);
           closeSiteView(ctx, id);
-          const remaining = enabledSites();
-          if (remaining.length) {
-            activateSite(ctx, remaining[Math.min(Math.max(index, 0), remaining.length - 1)].id);
+          const openItems = order.filter((item) => item.id !== id && ctx.siteViews.has(item.id));
+          if (openItems.length) {
+            const next = openItems.find((item) => order.indexOf(item) > index) || openItems[openItems.length - 1];
+            activateSite(ctx, next.id);
+          } else {
+            showBlank(ctx);
           }
         }
       },
@@ -2605,6 +2786,12 @@ function setupIpc() {
         click: () => {
           for (const id of Array.from(ctx.siteViews.keys())) closeSiteView(ctx, id);
         }
+      },
+      {
+        label: '收起不活动应用',
+        type: 'checkbox',
+        checked: Boolean(ctx.inactiveAppsFolded),
+        click: () => setInactiveAppsFolded(ctx, !ctx.inactiveAppsFolded)
       },
       {
         label: '控制台',
@@ -2687,6 +2874,8 @@ function setupIpc() {
     config.sidebarWidth = L.sidebarWidth;
     config.cornerButton = L.cornerButton;
     config.logoDoubleClick = L.logoDoubleClick;
+    config.alwaysShowFoldTriangle = P.alwaysShowFoldTriangle;
+    config.autoFoldInactiveSeconds = P.autoFoldInactiveSeconds;
     configStore.save(config);
     sync.schedulePush();
     applyDragStripToAll();
@@ -2695,6 +2884,8 @@ function setupIpc() {
       sendToSidebar(ctx, 'accent:update', { accentColor: config.accentColor });
       setSidebarHidden(ctx, config.sidebarHidden);
       setTitlebarMode(ctx, P.titlebarMode);
+      setAlwaysShowFoldTriangle(ctx, P.alwaysShowFoldTriangle);
+      setAutoFoldInactiveSeconds(ctx, P.autoFoldInactiveSeconds);
     }
     setSidebarResizable(config.sidebarResizable);
     layoutAllViews();
@@ -2729,7 +2920,8 @@ function setupIpc() {
     const target = id && siteById(id) ? id : ctx.activeSiteId;
     if (target) stepSiteZoom(target, direction);
   });
-  ipcMain.on('titlebar:docked-drag-start', (event, { screenX, screenY }) => {
+  ipcMain.on('titlebar:docked-drag-start', (event, payload = {}) => {
+    const { screenX, screenY } = payload || {};
     const ctx = resolveTargetWindow(event);
     if (!ctx || !ctx.win || ctx.win.isDestroyed() || ctx.dockedDrag) return;
     if (ctx.win.isMaximized()) return;
@@ -2749,10 +2941,10 @@ function setupIpc() {
         }
         const point = screen.getCursorScreenPoint();
         const sf = ctx.dockedDrag.scaleFactor || 1;
-        const nextX = Math.round((point.x - ctx.dockedDrag.offsetX) * sf) / sf;
-        const nextY = Math.round((point.y - ctx.dockedDrag.offsetY) * sf) / sf;
+        const nextX = Math.round(Math.round((point.x - ctx.dockedDrag.offsetX) * sf) / sf);
+        const nextY = Math.round(Math.round((point.y - ctx.dockedDrag.offsetY) * sf) / sf);
         const current = ctx.win.getBounds();
-        const moved = current.x !== Math.round(nextX) || current.y !== Math.round(nextY);
+        const moved = current.x !== nextX || current.y !== nextY;
         const drifted = current.width !== ctx.dockedDrag.width || current.height !== ctx.dockedDrag.height;
         // Windows 无边框窗口被程序化移动时会逐帧撑大:setPosition(SWP_NOSIZE)不写尺寸,
         // 撑大结果被保留并继续累积;这里每帧用拖动起始宽高显式写回 setBounds,把尺寸钉死。
@@ -2777,24 +2969,24 @@ function setupIpc() {
         return;
       }
       const view = ctx.siteViews.get(ctx.activeSiteId);
-      if (view) view.webContents.loadURL(url);
+      if (view && !view.webContents.isDestroyed()) view.webContents.loadURL(url);
     }
     hideTitlebar(ctx);
   });
   ipcMain.on('titlebar:back', (event) => {
     const ctx = resolveTargetWindow(event);
     const view = ctx && ctx.siteViews.get(ctx.activeSiteId);
-    if (view && view.webContents.navigationHistory.canGoBack()) view.webContents.navigationHistory.goBack();
+    if (view && !view.webContents.isDestroyed() && view.webContents.navigationHistory.canGoBack()) view.webContents.navigationHistory.goBack();
   });
   ipcMain.on('titlebar:forward', (event) => {
     const ctx = resolveTargetWindow(event);
     const view = ctx && ctx.siteViews.get(ctx.activeSiteId);
-    if (view && view.webContents.navigationHistory.canGoForward()) view.webContents.navigationHistory.goForward();
+    if (view && !view.webContents.isDestroyed() && view.webContents.navigationHistory.canGoForward()) view.webContents.navigationHistory.goForward();
   });
   ipcMain.on('titlebar:reload', (event) => {
     const ctx = resolveTargetWindow(event);
     const view = ctx && ctx.siteViews.get(ctx.activeSiteId);
-    if (view) view.webContents.reload();
+    if (view && !view.webContents.isDestroyed()) view.webContents.reload();
   });
   ipcMain.on('titlebar:home', (event) => {
     const ctx = resolveTargetWindow(event);
@@ -2827,6 +3019,8 @@ function setupIpc() {
       sidebarResizable: Boolean(config.sidebarResizable),
       cornerButton: Boolean(config.cornerButton),
       logoDoubleClick: config.logoDoubleClick || 'close',
+      alwaysShowFoldTriangle: Boolean(ctx ? ctx.alwaysShowFoldTriangle : config.alwaysShowFoldTriangle),
+      autoFoldInactiveSeconds: normalizeAutoFoldSeconds(ctx ? ctx.autoFoldInactiveSeconds : config.autoFoldInactiveSeconds),
       startupMode: config.startupMode || 'last',
       startupSiteId: config.startupSiteId || '',
       gpuEnabled: !forceSoftware,
@@ -2839,6 +3033,12 @@ function setupIpc() {
     configStore.save(config);
     return { ok: true, logoDoubleClick: config.logoDoubleClick };
   });
+  ipcMain.handle('settings:set-fold-triangle-always', (event, enabled) => (
+    setAlwaysShowFoldTriangle(resolveTargetWindow(event), enabled)
+  ));
+  ipcMain.handle('settings:set-auto-fold-seconds', (event, seconds) => (
+    setAutoFoldInactiveSeconds(resolveTargetWindow(event), seconds)
+  ));
   ipcMain.handle('settings:set-theme', (_event, theme) => {
     config.theme = theme === 'light' ? 'light' : 'dark';
     configStore.save(config);
@@ -2886,7 +3086,7 @@ function setupIpc() {
   ipcMain.handle('update:install', async (_event, info) => {
     try {
       const def = getDefaultWindow();
-      const result = await updater.downloadAndInstall(info, { relaunchHidden: startHidden || !def || !def.win.isVisible() });
+      const result = await updater.downloadAndInstall(info, { relaunchHidden: startHidden || !def || !def.win || def.win.isDestroyed() || !def.win.isVisible() });
       if (result.ok && result.state === 'installer-launched') {
         quitting = true;
         setTimeout(() => app.quit(), 300);
@@ -2910,13 +3110,7 @@ function setupIpc() {
   ipcMain.handle('settings:set-autolaunch', (_event, enabled) => {
     config.autoLaunch = Boolean(enabled);
     configStore.save(config);
-    try {
-      app.setLoginItemSettings({
-        openAtLogin: config.autoLaunch,
-        args: config.autoLaunch ? ['--hidden'] : []
-      });
-    } catch {
-    }
+    applyAutoLaunchSetting(config.autoLaunch);
     sync.schedulePush();
     return { ok: true, autoLaunch: config.autoLaunch };
   });
@@ -2945,18 +3139,20 @@ function setupIpc() {
   });
   ipcMain.handle('dialog:confirm-danger', async (event, options) => {
     const ctx = resolveTargetWindow(event);
-    const parent = panelWindow && !panelWindow.isDestroyed() ? panelWindow : (ctx && ctx.win);
-    const result = await dialog.showMessageBox(parent, {
-      type: 'warning',
-      title: String((options && options.title) || '确认操作'),
-      message: String((options && options.message) || ''),
-      detail: String((options && options.detail) || ''),
-      buttons: [String((options && options.confirmLabel) || '确定'), '取消'],
-      defaultId: 1,
-      cancelId: 1,
-      noLink: true
+    return withPanelDialog(async () => {
+      const parent = panelDialogParent(ctx);
+      const result = await dialog.showMessageBox(parent, {
+        type: 'warning',
+        title: String((options && options.title) || '确认操作'),
+        message: String((options && options.message) || ''),
+        detail: String((options && options.detail) || ''),
+        buttons: [String((options && options.confirmLabel) || '确定'), '取消'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true
+      });
+      return { ok: result.response === 0 };
     });
-    return { ok: result.response === 0 };
   });
   ipcMain.handle('sync:upload', async () => {
     const result = await sync.push();
@@ -2976,6 +3172,7 @@ function setupIpc() {
     if (!ctx || ctx.isDefault) config.showAppHotkey = '';
     else ctx.showAppHotkey = '';
     config.sidebarHotkey = '';
+    config.foldInactiveHotkey = '';
     for (const key of Object.keys(config.siteHotkeys)) config.siteHotkeys[key] = '';
     registerShortcuts();
     configStore.save(config);
@@ -2995,7 +3192,8 @@ function setupIpc() {
     }
   });
   ipcMain.handle('import:open-extensions-page', () => {
-    shell.openExternal(`${defaultBrowserScheme()}://extensions/`);
+    shell.openExternal(`${defaultBrowserScheme()}://extensions/`).catch(() => {});
+    return { ok: true };
   });
   ipcMain.handle('import:extension-path', () => (
     app.isPackaged ? path.join(process.resourcesPath, 'extension') : path.join(ROOT, 'extension')
@@ -3007,7 +3205,7 @@ function setupIpc() {
   ipcMain.on('site:reload', (event, id) => {
     const ctx = resolveTargetWindow(event);
     const view = ctx && ctx.siteViews.get(id);
-    if (view) view.webContents.reload();
+    if (view && !view.webContents.isDestroyed()) view.webContents.reload();
   });
   ipcMain.on('site:context-menu', (event, id) => {
     const ctx = resolveTargetWindow(event);
@@ -3075,10 +3273,14 @@ function setupIpc() {
     const ctx = resolveTargetWindow(event);
     const site = siteById(id);
     if (!site) return { ok: false, error: 'not-found' };
-    if (!findAnySiteView(id) && ctx) createSiteView(ctx, site);
+    if (!findAnySiteView(id) && ctx) {
+      createSiteView(ctx, site);
+      broadcastOpened(ctx);
+    }
     site.icon = '';
     await tryFetchFavicon(id);
     const updated = siteById(id);
+    if (!updated) return { ok: false, error: 'not-found' };
     return { ok: Boolean(updated.icon), icon: updated.icon || '' };
   });
   ipcMain.handle('sites:preview-icon', async (_event, url) => {
@@ -3112,9 +3314,7 @@ function setupIpc() {
       config.proxyUser = String(opts.username || '').trim();
       config.proxyRules = buildProxyRules(config.proxyType, host, port);
       if (opts.password) {
-        config.proxyPassEnc = safeStorage.isEncryptionAvailable()
-          ? safeStorage.encryptString(String(opts.password)).toString('base64')
-          : Buffer.from(String(opts.password)).toString('base64');
+        config.proxyPassEnc = encodeProxyPass(opts.password);
       }
     }
     configStore.save(config);
@@ -3168,11 +3368,14 @@ function setupIpc() {
             reloaded = true;
           }
         }
-        if (!reloaded && ctx) {
+        if (!reloaded && ctx && site.enabled && ctx.win && !ctx.win.isDestroyed()) {
           const fresh = createSiteView(ctx, site);
+          broadcastOpened(ctx);
           if (ctx.activeSiteId === id) {
             ctx.win.contentView.addChildView(fresh);
+            ensureSidebarOnTop(ctx);
             layoutViews(ctx);
+            syncCornerButton(ctx);
           }
         }
       }
@@ -3194,7 +3397,7 @@ function setupIpc() {
     }
     return { ok: true, site };
   });
-  ipcMain.handle('sites:add', (event, { name, url, color, icon, openInApp, hotkey }) => {
+  ipcMain.handle('sites:add', async (event, { name, url, color, icon, openInApp, hotkey }) => {
     const ctx = resolveTargetWindow(event);
     if (!name || !/^https?:\/\//i.test(url || '')) return { ok: false, error: 'invalid' };
     let id = `custom-${Date.now().toString(36)}`;
@@ -3202,7 +3405,7 @@ function setupIpc() {
       id,
       name,
       url,
-      color: color || '#4d6bfe',
+      color: color || '#ffffff',
       icon: typeof icon === 'string' ? icon : '',
       openInApp: openInApp === true,
       enabled: true
@@ -3213,23 +3416,30 @@ function setupIpc() {
     for (const winCtx of windows.values()) {
       if (!winCtx.recentOrder.includes(id)) winCtx.recentOrder.push(id);
     }
-    if (ctx) createSiteView(ctx, site);
-    if (typeof hotkey === 'string' && hotkey) {
-      config.siteHotkeys[id] = hotkey;
+    await applyPartitionProxy(siteSession(site), `persist:${id}`).catch(() => {});
+    const liveCtx = ctx && ctx.win && !ctx.win.isDestroyed() ? ctx : null;
+    if (liveCtx) createSiteView(liveCtx, site);
+    const normalizedHotkey = typeof hotkey === 'string' && hotkey
+      ? hotkeyUtil.normalizeAccelerator(hotkey, process.platform)
+      : '';
+    if (normalizedHotkey) {
+      config.siteHotkeys[id] = normalizedHotkey;
       configStore.save(config);
     }
     registerShortcuts();
     broadcastSites();
-    if (ctx) activateSite(ctx, id);
+    if (liveCtx) activateSite(liveCtx, id);
     return { ok: true, site };
   });
   ipcMain.handle('sites:pick-icon', async (event) => {
     const ctx = resolveTargetWindow(event);
-    const parent = ctx && ctx.win && !ctx.win.isDestroyed() ? ctx.win : undefined;
-    const result = await dialog.showOpenDialog(parent, {
-      title: '选择图标',
-      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'svg', 'webp', 'ico', 'gif'] }],
-      properties: ['openFile']
+    const result = await withPanelDialog(async () => {
+      const parent = panelDialogParent(ctx);
+      return dialog.showOpenDialog(parent, {
+        title: '选择图标',
+        filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'svg', 'webp', 'ico', 'gif'] }],
+        properties: ['openFile']
+      });
     });
     if (result.canceled || result.filePaths.length === 0) return { ok: false };
     const filePath = result.filePaths[0];
@@ -3280,7 +3490,7 @@ function siteMenuTemplate(ctx, site) {
       label: '刷新',
       click: () => {
         const view = ctx && ctx.siteViews.get(site.id);
-        if (view) view.webContents.reload();
+        if (view && !view.webContents.isDestroyed()) view.webContents.reload();
       }
     },
     { label: 'app首页', click: () => resetSiteHome(ctx, site.id) },
@@ -3332,7 +3542,8 @@ function resetSiteHome(ctx, id) {
 async function confirmClearSiteData(ctx, id) {
   const site = siteById(id);
   if (!site) return;
-  const parent = ctx && ctx.win && !ctx.win.isDestroyed() ? ctx.win : getDefaultWindow()?.win;
+  const def = getDefaultWindow();
+  const parent = ctx && ctx.win && !ctx.win.isDestroyed() ? ctx.win : (def && def.win && !def.win.isDestroyed() ? def.win : undefined);
   const result = await dialog.showMessageBox(parent, {
     type: 'warning',
     title: '清除站点数据',
@@ -3375,28 +3586,26 @@ async function clearAllLogin() {
 async function confirmDeleteSite(id, ownerCtx = getActiveOrDefaultWindow()) {
   const site = siteById(id);
   if (!site) return { ok: false, error: 'not-found' };
-  const parent = ownerCtx && ownerCtx.win && !ownerCtx.win.isDestroyed() ? ownerCtx.win : getDefaultWindow()?.win;
-  const result = await dialog.showMessageBox(parent, {
-    type: 'warning',
-    title: '删除站点',
-    message: `确定删除「${site.name}」吗?`,
-    detail: '将移除该站点及其本地登录数据,此操作不可撤销。',
-    buttons: ['删除', '取消'],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true
+  const result = await withPanelDialog(async () => {
+    const parent = panelDialogParent(ownerCtx);
+    return dialog.showMessageBox(parent, {
+      type: 'warning',
+      title: '删除站点',
+      message: `确定删除「${site.name}」吗?`,
+      detail: '将移除该站点及其本地登录数据,此操作不可撤销。',
+      buttons: ['删除', '取消'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true
+    });
   });
   if (result.response !== 0) return { ok: false, canceled: true };
   for (const ctx of windows.values()) removeSiteView(ctx, id);
   broadcastUnread(id, '');
   sites = sites.filter((item) => item.id !== id);
   delete config.siteHotkeys[id];
-  configStore.save(config);
-  persistSites();
-  try {
-    await session.fromPartition(`persist:${id}`).clearStorageData();
-  } catch {
-  }
+  if (config.defaultAppId === id) config.defaultAppId = '';
+  if (config.startupSiteId === id) config.startupSiteId = '';
   const next = enabledSites()[0];
   for (const ctx of windows.values()) {
     if (ctx.activeSiteId === id) {
@@ -3405,9 +3614,15 @@ async function confirmDeleteSite(id, ownerCtx = getActiveOrDefaultWindow()) {
       else showBlank(ctx);
     }
   }
+  configStore.save(config);
+  persistSites();
   registerShortcuts();
   broadcastSites();
   rebuildTrayMenu();
+  try {
+    await session.fromPartition(`persist:${id}`).clearStorageData();
+  } catch {
+  }
   return { ok: true };
 }
 
@@ -3442,6 +3657,18 @@ function setSiteVisible(id, visible) {
   for (const ctx of windows.values()) broadcastOpened(ctx);
 }
 
+function applyAutoLaunchSetting(enabled) {
+  const openAtLogin = Boolean(enabled);
+  try {
+    if (process.platform === 'darwin') {
+      app.setLoginItemSettings({ openAtLogin, openAsHidden: openAtLogin });
+    } else {
+      app.setLoginItemSettings({ openAtLogin, args: openAtLogin ? ['--hidden'] : [] });
+    }
+  } catch {
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -3456,6 +3683,12 @@ if (!gotLock) {
     if (def) showWindow(def);
   });
   app.whenReady().then(async () => {
+    if (process.platform === 'darwin') {
+      try {
+        if (app.getLoginItemSettings().wasOpenedAsHidden) startHidden = true;
+      } catch {
+      }
+    }
     config = configStore.load();
     sites = sitesStore.load();
     // GPU 进程崩溃会让 WebGPU/WebGL 特征退化(浏览器风控站会判定异常),留痕并在可见时尝试恢复重绘
@@ -3481,7 +3714,7 @@ if (!gotLock) {
     screen.on('display-added', handleDisplayChange);
     screen.on('display-metrics-changed', handleDisplayChange);
     applyWebTheme();
-    applyProxy().catch(() => {});
+    await applyProxy().catch(() => {});
     attachProxyAuth();
     downloads.init({
       change: (list) => {
@@ -3495,10 +3728,7 @@ if (!gotLock) {
       nativeHost.register();
     } catch {
     }
-    try {
-      app.setLoginItemSettings({ openAtLogin: Boolean(config.autoLaunch), args: config.autoLaunch ? ['--hidden'] : [] });
-    } catch {
-    }
+    applyAutoLaunchSetting(config.autoLaunch);
     updater.init({
       progress: (info) => {
         if (panelView && !panelView.webContents.isDestroyed()) {
@@ -3521,25 +3751,54 @@ if (!gotLock) {
         for (const key of configStore.PROFILE_KEYS) {
           if (profile[key] !== undefined) config[key] = profile[key];
         }
+        config.autoFoldInactiveSeconds = normalizeAutoFoldSeconds(config.autoFoldInactiveSeconds);
+        config.alwaysShowFoldTriangle = Boolean(config.alwaysShowFoldTriangle);
         config.siteHotkeys = { ...(profile.siteHotkeys || {}) };
+        const hotkeyMigrated = hotkeyUtil.migrateHotkeyConfig(config, process.platform);
         config.revision = profile.revision || config.revision;
-        configStore.save(config);
+        if (hotkeyMigrated) {
+          configStore.save(config);
+        } else {
+          configStore.save(config, { keepRemoteMeta: true, remoteUpdatedAt: profile.updatedAt });
+        }
         registerShortcuts();
+        applyDragStripToAll();
+        applyProxy().catch(() => {});
+        attachProxyAuth();
+        applyAutoLaunchSetting(config.autoLaunch);
         for (const ctx of windows.values()) {
           ctx.titlebarMode = config.titlebarMode === 'docked' ? 'docked' : 'floating';
           if (ctx.titlebarMode === 'docked') ctx.dockedTitlebarVisible = true;
           ensureTitlebarWindow(ctx);
           syncCornerButton(ctx);
           sendToSidebar(ctx, 'accent:update', { accentColor: config.accentColor });
+          if (ctx.isDefault) {
+            ctx.alwaysShowFoldTriangle = Boolean(config.alwaysShowFoldTriangle);
+            ctx.autoFoldInactiveSeconds = normalizeAutoFoldSeconds(config.autoFoldInactiveSeconds);
+            sendFoldState(ctx);
+            scheduleAutoFold(ctx);
+          }
         }
         layoutAllViews();
+        broadcastHotkeys();
         broadcastSites();
         broadcastTheme();
         rebuildTrayMenu();
       },
       onRemoteSites: (remoteSites) => {
         sites = remoteSites.map((site) => sitesStore.ensureRootDomain(sitesStore.normalizeSite(site)));
-        persistSites();
+        sitesStore.save(sites);
+        for (const ctx of windows.values()) {
+          for (const id of Array.from(ctx.siteViews.keys())) {
+            const matched = siteById(id);
+            if (!matched || !matched.enabled) closeSiteView(ctx, id);
+          }
+          if (ctx.activeSiteId && (!siteById(ctx.activeSiteId) || !siteById(ctx.activeSiteId).enabled)) {
+            const next = enabledSites()[0];
+            if (next) activateSite(ctx, next.id, { focus: false });
+            else showBlank(ctx);
+          }
+        }
         registerShortcuts();
         broadcastSites();
         rebuildTrayMenu();

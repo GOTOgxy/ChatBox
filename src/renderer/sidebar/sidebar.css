@@ -77,6 +77,35 @@ body::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 2px; }
 
 .logo:hover { transform: scale(1.06); }
 
+.fold-inactive-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 28px;
+  height: 13px;
+  margin-top: -3px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition: color 0.12s, background 0.12s;
+}
+
+body.show-fold-triangle .fold-inactive-btn { display: flex; }
+
+.fold-inactive-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+body.inactive-folded .fold-inactive-btn {
+  color: var(--accent);
+}
+
 .app-name {
   display: none;
   font-size: 9.5px;
@@ -175,7 +204,10 @@ body.wide .brand-divider { display: none; }
   border: 1px solid var(--card-border);
 }
 
-.site-btn.light-tile, .tile.light-tile { border-color: var(--border-input); }
+.site-btn.light-tile, .tile.light-tile {
+  border: 1px solid var(--border-input);
+  color: #1f2328;
+}
 
 .tile {
   position: relative;
@@ -245,6 +277,8 @@ body.wide .add-btn, body.wide .tool-btn, body.wide .hidden-toggle {
 .site-btn.closed { opacity: 0.6; }
 .site-btn.closed:hover { opacity: 0.9; }
 .site-btn.closed.active { opacity: 1; }
+
+.site-btn.inactive-folded { display: none; }
 
 #hidden-sites {
   display: none;

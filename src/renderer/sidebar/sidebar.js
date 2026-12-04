@@ -3,7 +3,22 @@ const buttons = new Map();
 let sites = [];
 let hotkeys = { switcher: '', showApp: '', sites: {} };
 let openedIds = new Set();
+let currentActiveId = null;
+let inactiveAppsFolded = false;
+let alwaysShowFoldTriangle = false;
 let droppedInSidebar = false;
+
+function applyFoldState() {
+  document.body.classList.toggle('inactive-folded', inactiveAppsFolded);
+  document.body.classList.toggle('show-fold-triangle', inactiveAppsFolded || alwaysShowFoldTriangle);
+  const foldBtn = document.getElementById('fold-inactive-btn');
+  if (foldBtn) {
+    foldBtn.title = inactiveAppsFolded ? '展开不活动应用' : '收起不活动应用';
+  }
+  for (const [siteId, button] of buttons) {
+    button.classList.toggle('inactive-folded', inactiveAppsFolded && siteId !== currentActiveId);
+  }
+}
 
 function nearWhite(color) {
   const match = /^#([0-9a-f]{6})$/i.exec(color || '');
@@ -13,17 +28,13 @@ function nearWhite(color) {
 }
 
 function displayAccel(accelerator) {
-  if (!accelerator) return '未设置';
   const isMac = /mac/i.test(navigator.platform);
-  return accelerator
-    .replace(/CommandOrControl/g, isMac ? 'Cmd' : 'Ctrl')
-    .replace(/Command/g, 'Cmd')
-    .replace(/Control/g, 'Ctrl')
-    .replace(/Super/g, isMac ? 'Cmd' : 'Win');
+  return window.ChatBoxHotkeys.displayAccelerator(accelerator, isMac);
 }
 
 function render(list, activeId) {
   sites = list;
+  currentActiveId = activeId || null;
   sitesEl.innerHTML = '';
   buttons.clear();
   list.filter((site) => site.enabled && site.inSidebar !== false).forEach((site, index) => {
@@ -33,10 +44,11 @@ function render(list, activeId) {
     button.title = site.name;
     button.innerHTML = '<span class="tile"><span class="badge"></span></span><span class="site-name"></span>';
     const tile = button.querySelector('.tile');
-    tile.style.background = site.color;
+    const bg = site.color || '#ffffff';
+    tile.style.background = bg;
+    if (nearWhite(bg)) tile.classList.add('light-tile');
     if (site.icon) {
       tile.classList.add('has-icon');
-      if (nearWhite(site.color)) tile.classList.add('light-tile');
       const img = document.createElement('img');
       img.src = site.icon;
       img.alt = '';
@@ -88,6 +100,7 @@ function render(list, activeId) {
     buttons.set(site.id, button);
   });
   refreshTitles();
+  applyFoldState();
   renderHiddenList();
 }
 
@@ -106,17 +119,22 @@ function renderHiddenList() {
     const button = document.createElement('button');
     button.className = 'site-btn hidden-site' + (fullyHidden ? ' fully' : '');
     button.dataset.id = site.id;
-    button.style.background = site.color;
+    const bg = site.color || '#ffffff';
+    button.style.background = bg;
+    if (nearWhite(bg)) button.classList.add('light-tile');
     button.title = fullyHidden
       ? `${site.name}(完全隐藏:单击跳转 · 右键恢复/设置)`
       : `${site.name}(仅跳转:单击跳转 · 右键恢复/设置)`;
     if (site.icon) {
       button.classList.add('has-icon');
-      button.style.background = site.color;
-      if (nearWhite(site.color)) button.classList.add('light-tile');
-      button.innerHTML = `<img src="${site.icon}" alt="" />`;
+      const img = document.createElement('img');
+      img.src = site.icon;
+      img.alt = '';
+      button.appendChild(img);
     } else {
-      button.innerHTML = `<span>${site.letter}</span>`;
+      const span = document.createElement('span');
+      span.textContent = site.letter || '?';
+      button.appendChild(span);
     }
     button.addEventListener('click', () => window.chatbox.jumpSite(site.id));
     button.addEventListener('contextmenu', (event) => {
@@ -141,6 +159,11 @@ document.getElementById('hidden-toggle').addEventListener('click', () => {
   document.getElementById('hidden-sites').classList.toggle('expanded');
 });
 
+const foldInactiveBtn = document.getElementById('fold-inactive-btn');
+if (foldInactiveBtn) {
+  foldInactiveBtn.addEventListener('click', () => window.chatbox.toggleFoldInactive());
+}
+
 function refreshTitles() {
   for (const site of sites.filter((item) => item.enabled && item.inSidebar !== false)) {
     const button = buttons.get(site.id);
@@ -150,13 +173,21 @@ function refreshTitles() {
   }
 }
 
-window.chatbox.onInit(({ sites: list, active, hotkeys: keys, opened, accentColor, theme, sidebarResizable }) => {
+window.chatbox.onInit(({ sites: list, active, hotkeys: keys, opened, accentColor, theme, sidebarResizable, inactiveAppsFolded: folded, alwaysShowFoldTriangle: alwaysShow }) => {
   if (keys) hotkeys = keys;
   if (opened) openedIds = new Set(opened);
+  inactiveAppsFolded = Boolean(folded);
+  alwaysShowFoldTriangle = Boolean(alwaysShow);
   if (accentColor) document.documentElement.style.setProperty('--accent', accentColor);
   document.body.classList.toggle('can-resize', Boolean(sidebarResizable));
   applyTheme(theme);
   render(list, active);
+});
+
+window.chatbox.onFoldState(({ folded, alwaysShowTriangle }) => {
+  if (folded !== undefined) inactiveAppsFolded = Boolean(folded);
+  if (alwaysShowTriangle !== undefined) alwaysShowFoldTriangle = Boolean(alwaysShowTriangle);
+  applyFoldState();
 });
 
 window.chatbox.onAccentUpdate(({ accentColor }) => {
@@ -166,9 +197,11 @@ window.chatbox.onAccentUpdate(({ accentColor }) => {
 window.chatbox.onThemeUpdate(({ theme }) => applyTheme(theme));
 
 window.chatbox.onActive(({ id }) => {
+  currentActiveId = id || null;
   for (const [siteId, button] of buttons) {
     button.classList.toggle('active', siteId === id);
   }
+  applyFoldState();
 });
 
 window.chatbox.onUnread(({ id, unread }) => {
@@ -307,20 +340,30 @@ function updateWidthClass() {
 window.addEventListener('resize', updateWidthClass);
 updateWidthClass();
 
-resizeHandle.addEventListener('mousedown', (event) => {
+resizeHandle.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
   sidebarResizing = true;
   document.body.classList.add('resizing');
+  try { resizeHandle.setPointerCapture(event.pointerId); } catch {}
   window.chatbox.sidebarResizeStart();
 });
 
-function endSidebarResize() {
+function endSidebarResize(event) {
   if (!sidebarResizing) return;
   sidebarResizing = false;
   document.body.classList.remove('resizing');
+  if (event && event.pointerId !== undefined) {
+    try {
+      if (resizeHandle.hasPointerCapture(event.pointerId)) {
+        resizeHandle.releasePointerCapture(event.pointerId);
+      }
+    } catch {}
+  }
   window.chatbox.sidebarResizeEnd();
 }
+resizeHandle.addEventListener('pointerup', endSidebarResize);
+resizeHandle.addEventListener('pointercancel', endSidebarResize);
 window.addEventListener('mouseup', endSidebarResize);
 window.addEventListener('blur', endSidebarResize);

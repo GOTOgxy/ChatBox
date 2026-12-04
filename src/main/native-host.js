@@ -36,6 +36,7 @@ function ensureHostFiles() {
     fs.writeFileSync(launcher, `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" "${hostScriptPath()}"\r\n`);
   } else {
     fs.writeFileSync(launcher, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "${process.execPath}" "${hostScriptPath()}"\n`, { mode: 0o755 });
+    fs.chmodSync(launcher, 0o755);
   }
   const manifest = {
     name: HOST_NAME,

@@ -38,8 +38,9 @@ function render() {
     });
     appsEl.appendChild(button);
   }
-  // 展开期间名册变化(收进盒子/放回)时重新量高,竖条跟着增减。
+  // 展开期间名册变化(收进盒子/放回)时先清空限高再重测,竖条跟着增减。
   if (strip.classList.contains('expanded')) {
+    appsEl.style.maxHeight = '';
     window.chatbox.hover({ expanded: true, height: strip.offsetHeight + 6 + 34 });
   }
 }
@@ -63,7 +64,7 @@ document.getElementById('corner-sidebar').addEventListener('click', () => window
 // 图标列限高不能用 vh:量高度时视图还只有 34px 高,vh 会把列压成 0;
 // 改为视图长高后按实际 innerHeight 像素限高,超出部分列内滚动。
 function capApps() {
-  appsEl.style.maxHeight = `${Math.max(60, window.innerHeight - 150)}px`;
+  appsEl.style.maxHeight = `${Math.max(60, window.innerHeight - 137)}px`;
 }
 window.addEventListener('resize', capApps);
 document.body.addEventListener('mouseenter', () => {

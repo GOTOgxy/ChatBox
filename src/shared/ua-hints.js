@@ -34,22 +34,30 @@ function fallbackEngineUAData() {
   };
 }
 
+function escapeHeaderString(value) {
+  return String(value || '')
+    .replace(/[\r\n]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+}
+
 // 由引擎元数据生成 Sec-CH-UA 系列请求头(原样,不补品牌)
 function buildHints(engine) {
-  const full = engine.uaFullVersion || process.versions.chrome || '140.0.0.0';
+  const source = engine && typeof engine === 'object' ? engine : fallbackEngineUAData();
+  const full = source.uaFullVersion || process.versions.chrome || '140.0.0.0';
   const major = String(full).split('.')[0];
-  const brands = engine.brands && engine.brands.length ? engine.brands : [{ brand: 'Chromium', version: major }];
-  const fullList = engine.fullVersionList && engine.fullVersionList.length ? engine.fullVersionList : [{ brand: 'Chromium', version: full }];
+  const brands = source.brands && source.brands.length ? source.brands : [{ brand: 'Chromium', version: major }];
+  const fullList = source.fullVersionList && source.fullVersionList.length ? source.fullVersionList : [{ brand: 'Chromium', version: full }];
   const headers = {
     'Sec-CH-UA': serializeCHUAList(brands),
     'Sec-CH-UA-Full-Version-List': serializeCHUAList(fullList),
-    'Sec-CH-UA-Mobile': engine.mobile ? '?1' : '?0',
-    'Sec-CH-UA-Platform': `"${engine.platform || 'Windows'}"`,
-    'Sec-CH-UA-Arch': `"${engine.architecture || (process.arch === 'arm64' ? 'arm' : 'x86')}"`,
-    'Sec-CH-UA-Bitness': `"${engine.bitness || '64'}"`,
-    'Sec-CH-UA-Model': `"${engine.model || ''}"`
+    'Sec-CH-UA-Mobile': source.mobile ? '?1' : '?0',
+    'Sec-CH-UA-Platform': `"${escapeHeaderString(source.platform || 'Windows')}"`,
+    'Sec-CH-UA-Arch': `"${escapeHeaderString(source.architecture || (process.arch === 'arm64' ? 'arm' : 'x86'))}"`,
+    'Sec-CH-UA-Bitness': `"${escapeHeaderString(source.bitness || '64')}"`,
+    'Sec-CH-UA-Model': `"${escapeHeaderString(source.model || '')}"`
   };
-  if (engine.platformVersion) headers['Sec-CH-UA-Platform-Version'] = `"${engine.platformVersion}"`;
+  if (source.platformVersion) headers['Sec-CH-UA-Platform-Version'] = `"${escapeHeaderString(source.platformVersion)}"`;
   return headers;
 }
 

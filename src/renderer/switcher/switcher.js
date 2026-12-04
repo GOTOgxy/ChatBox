@@ -14,10 +14,30 @@ function render() {
   sites.forEach((site, index) => {
     const card = document.createElement('div');
     card.className = 'card' + (index === selected ? ' selected' : '');
-    card.innerHTML = `
-      <span class="num">${index + 1}</span>
-      <div class="icon" style="background:${site.color};${nearWhite(site.color) ? 'border:1px solid var(--border-input);' : ''}">${site.icon ? `<img src="${site.icon}" alt="" style="width:26px;height:26px;object-fit:contain" />` : site.letter}</div>
-      <span class="name">${site.name}</span>`;
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = String(index + 1);
+    const icon = document.createElement('div');
+    icon.className = 'icon';
+    icon.style.background = site.color || '#ffffff';
+    if (nearWhite(site.color)) icon.classList.add('light-tile');
+    if (site.icon) {
+      const img = document.createElement('img');
+      img.src = site.icon;
+      img.alt = '';
+      img.style.width = '26px';
+      img.style.height = '26px';
+      img.style.objectFit = 'contain';
+      icon.appendChild(img);
+    } else {
+      icon.textContent = site.letter || '?';
+    }
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = site.name || '';
+    card.appendChild(num);
+    card.appendChild(icon);
+    card.appendChild(name);
     card.addEventListener('click', () => window.chatbox.pick(site.id));
     card.addEventListener('mousemove', () => {
       if (selected !== index) {
@@ -36,7 +56,7 @@ function updateSelection() {
 }
 
 window.chatbox.onShow((data) => {
-  sites = data.sites;
+  sites = Array.isArray(data.sites) ? data.sites : [];
   selected = sites.length > 1 ? 1 : 0;
   applyTheme(data.theme);
   render();
@@ -45,8 +65,8 @@ window.chatbox.onShow((data) => {
 window.chatbox.onThemeUpdate(({ theme }) => applyTheme(theme));
 
 window.chatbox.onSites((data) => {
-  sites = data.sites;
-  if (selected >= sites.length) selected = 0;
+  sites = Array.isArray(data.sites) ? data.sites : [];
+  if (!Number.isInteger(selected) || selected < 0 || selected >= sites.length) selected = 0;
   render();
 });
 
@@ -55,9 +75,11 @@ document.addEventListener('keydown', (event) => {
     window.chatbox.hide();
   } else if (event.key === 'ArrowRight' || event.key === 'Tab') {
     event.preventDefault();
+    if (!sites.length) return;
     selected = (selected + 1) % sites.length;
     updateSelection();
   } else if (event.key === 'ArrowLeft') {
+    if (!sites.length) return;
     selected = (selected - 1 + sites.length) % sites.length;
     updateSelection();
   } else if (event.key === 'Enter') {
@@ -69,3 +91,4 @@ document.addEventListener('keydown', (event) => {
 });
 
 window.addEventListener('blur', () => window.chatbox.hide());
+window.chatbox.ready();

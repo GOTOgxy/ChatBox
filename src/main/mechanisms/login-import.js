@@ -1,8 +1,12 @@
 const registry = require('./index');
 
 function domainMatches(domain, allowed) {
-  const clean = (domain || '').replace(/^\./, '');
-  return allowed.some((entry) => clean === entry || clean.endsWith(`.${entry}`));
+  const clean = String(domain || '').toLowerCase().replace(/^\./, '');
+  if (!clean) return false;
+  return (allowed || []).some((entry) => {
+    const target = String(entry || '').toLowerCase().replace(/^\./, '');
+    return target && (clean === target || clean.endsWith(`.${target}`));
+  });
 }
 
 function normalizeSameSite(value) {
@@ -21,19 +25,22 @@ async function importCookies({ sites, getSession, data }) {
     let count = 0;
     const failedNames = [];
     for (const cookie of cookies) {
+      if (!cookie || typeof cookie.name !== 'string' || !cookie.name) continue;
       if (!domainMatches(cookie.domain, site.domains)) continue;
-      const domain = (cookie.domain || '').replace(/^\./, '');
+      const domain = String(cookie.domain || '').replace(/^\./, '');
+      const cookiePath = typeof cookie.path === 'string' && cookie.path.startsWith('/') ? cookie.path : '/';
+      const isHostOnly = cookie.hostOnly === true || cookie.name.startsWith('__Host-');
       const isHostPrefixed = cookie.name.startsWith('__Host-') || cookie.name.startsWith('__Secure-');
-      const url = isHostPrefixed ? `https://${domain}/` : `https://${domain}${cookie.path || '/'}`;
+      const url = isHostPrefixed ? `https://${domain}/` : `https://${domain}${cookiePath}`;
       const secure = Boolean(cookie.secure);
       const sameSite = normalizeSameSite(cookie.sameSite);
       try {
         await partition.cookies.set({
           url,
           name: cookie.name,
-          value: cookie.value,
-          domain: cookie.name.startsWith('__Host-') ? undefined : cookie.domain,
-          path: cookie.name.startsWith('__Host-') ? '/' : (cookie.path || '/'),
+          value: String(cookie.value ?? ''),
+          domain: isHostOnly ? undefined : cookie.domain,
+          path: cookie.name.startsWith('__Host-') ? '/' : cookiePath,
           secure,
           httpOnly: Boolean(cookie.httpOnly),
           expirationDate: cookie.expirationDate,
@@ -53,40 +60,63 @@ async function importCookies({ sites, getSession, data }) {
 async function importStorage({ sites, getView, ensureView, storageByOrigin }) {
   const report = {};
   for (const site of sites) {
-    const entries = {};
+    const byOrigin = {};
     for (const [origin, entriesForOrigin] of Object.entries(storageByOrigin || {})) {
-      let host;
+      let parsed;
       try {
-        host = new URL(origin).hostname;
+        parsed = new URL(origin);
       } catch {
         continue;
       }
-      if (domainMatches(host, site.domains)) Object.assign(entries, entriesForOrigin);
+      if (domainMatches(parsed.hostname, site.domains) && entriesForOrigin && typeof entriesForOrigin === 'object') {
+        byOrigin[parsed.origin] = entriesForOrigin;
+      }
     }
-    if (Object.keys(entries).length === 0) continue;
+    if (Object.keys(byOrigin).length === 0) continue;
     let view = getView(site.id);
     if ((!view || view.webContents.isDestroyed()) && ensureView) {
       view = ensureView(site);
-      if (view && !view.webContents.isDestroyed() && view.webContents.isLoading()) {
-        await new Promise((resolve) => {
-          const timer = setTimeout(resolve, 15000);
-          view.webContents.once('did-finish-load', () => {
-            clearTimeout(timer);
-            resolve();
-          });
-        });
-      }
     }
     if (!view || view.webContents.isDestroyed()) continue;
+    if (view.webContents.isLoading()) {
+      await new Promise((resolve) => {
+        const wc = view.webContents;
+        const done = () => {
+          clearTimeout(timer);
+          wc.removeListener('did-finish-load', done);
+          wc.removeListener('did-fail-load', onFail);
+          wc.removeListener('destroyed', done);
+          resolve();
+        };
+        const onFail = (_e, _c, _d, _u, isMain) => { if (isMain) done(); };
+        const timer = setTimeout(done, 15000);
+        wc.once('did-finish-load', done);
+        wc.on('did-fail-load', onFail);
+        wc.once('destroyed', done);
+      });
+    }
+    if (!view || view.webContents.isDestroyed()) continue;
+    let currentOrigin = '';
     try {
-      await view.webContents.executeJavaScript(`(() => {
+      currentOrigin = new URL(view.webContents.getURL()).origin;
+    } catch {
+      continue;
+    }
+    const entries = byOrigin[currentOrigin];
+    if (!entries || Object.keys(entries).length === 0) continue;
+    try {
+      const wrote = await view.webContents.executeJavaScript(`(() => {
         const entries = ${JSON.stringify(entries)};
+        let count = 0;
         for (const [key, value] of Object.entries(entries)) {
-          try { localStorage.setItem(key, value); } catch {}
+          try {
+            localStorage.setItem(key, value);
+            count += 1;
+          } catch {}
         }
-        return Object.keys(entries).length;
+        return count;
       })()`);
-      report[site.id] = Object.keys(entries).length;
+      if (wrote > 0) report[site.id] = wrote;
     } catch {
     }
   }

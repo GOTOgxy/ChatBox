@@ -5,5 +5,6 @@ contextBridge.exposeInMainWorld('chatbox', {
   onSites: (callback) => ipcRenderer.on('switcher:sites', (_event, data) => callback(data)),
   onThemeUpdate: (callback) => ipcRenderer.on('theme:update', (_event, data) => callback(data)),
   pick: (id) => ipcRenderer.send('switcher:pick', id),
-  hide: () => ipcRenderer.send('switcher:hide')
+  hide: () => ipcRenderer.send('switcher:hide'),
+  ready: () => ipcRenderer.send('switcher:ready')
 });

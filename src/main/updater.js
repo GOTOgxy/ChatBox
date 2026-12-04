@@ -17,6 +17,24 @@ function updateLog(line) {
   }
 }
 
+function compareSemver(a, b) {
+  const parse = (v) => {
+    const clean = String(v || '').trim().replace(/^v/i, '');
+    const [core, pre = ''] = clean.split('-', 2);
+    const nums = core.split('.').map((n) => parseInt(n, 10) || 0);
+    return { nums: [nums[0] || 0, nums[1] || 0, nums[2] || 0], pre };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
+  }
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre > pb.pre ? 1 : -1;
+}
+
 function init({ progress }) {
   onProgress = progress || (() => {});
 }
@@ -28,16 +46,17 @@ async function check() {
   if (response.status === 404) return { ok: true, state: 'no-release', current: app.getVersion() };
   if (!response.ok) return { ok: false, error: `HTTP ${response.status}` };
   const data = await response.json();
-  const latest = String(data.tag_name || '').replace(/^v/, '');
+  const latest = String(data.tag_name || '').replace(/^v/i, '');
   const asset = (data.assets || []).find((item) => {
     if (process.platform === 'darwin') return new RegExp(`^ChatBox-.*-${process.arch}\\.dmg$`, 'i').test(item.name);
     return /^ChatBox-Setup-.*\.exe$/i.test(item.name);
   });
   const checksums = (data.assets || []).find((item) => /checksums/i.test(item.name));
+  const current = app.getVersion();
   return {
     ok: true,
-    state: latest && latest !== app.getVersion() ? 'available' : 'up-to-date',
-    current: app.getVersion(),
+    state: latest && compareSemver(latest, current) > 0 ? 'available' : 'up-to-date',
+    current,
     latest,
     notes: String(data.body || '').slice(0, 500),
     downloadUrl: asset ? asset.browser_download_url : '',
@@ -50,6 +69,7 @@ async function check() {
 async function downloadToFile(url, dest, expectedSha256) {
   let fullRestart = false;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    let out = null;
     try {
       let existing = 0;
       if (!fullRestart && fs.existsSync(dest)) {
@@ -67,26 +87,40 @@ async function downloadToFile(url, dest, expectedSha256) {
       }
       if (!response.ok && response.status !== 206) throw new Error(`HTTP ${response.status}`);
       const append = response.status === 206 && existing > 0;
-      const out = fs.createWriteStream(dest, { flags: append ? 'a' : 'w' });
+      out = fs.createWriteStream(dest, { flags: append ? 'a' : 'w' });
       const hash = crypto.createHash('sha256');
       if (append) {
         const prior = fs.readFileSync(dest);
         hash.update(prior);
       }
       let received = append ? existing : 0;
-      const total = Number(response.headers.get('content-length') || 0) + received;
+      const contentLength = Number(response.headers.get('content-length') || 0);
+      const total = contentLength > 0 ? contentLength + received : 0;
       for await (const chunk of response.body) {
         if (!out.write(chunk)) {
-          await new Promise((resolve) => out.once('drain', resolve));
+          await new Promise((resolve, reject) => {
+            const cleanup = () => {
+              out.removeListener('drain', onDrain);
+              out.removeListener('error', onErr);
+              out.removeListener('close', onClose);
+            };
+            const onDrain = () => { cleanup(); resolve(); };
+            const onErr = (err) => { cleanup(); reject(err); };
+            const onClose = () => { cleanup(); reject(new Error('stream-closed')); };
+            out.once('drain', onDrain);
+            out.once('error', onErr);
+            out.once('close', onClose);
+          });
         }
         hash.update(chunk);
         received += chunk.length;
-        if (total > 0) onProgress({ phase: 'download', percent: Math.round((received / total) * 100) });
+        if (total > 0) onProgress({ phase: 'download', percent: Math.min(100, Math.round((received / total) * 100)) });
       }
       await new Promise((resolve, reject) => {
+        out.once('error', reject);
         out.end(resolve);
-        out.on('error', reject);
       });
+      out = null;
       const digest = hash.digest('hex');
       if (expectedSha256 && digest !== expectedSha256.toLowerCase()) {
         try { fs.unlinkSync(dest); } catch {}
@@ -95,6 +129,9 @@ async function downloadToFile(url, dest, expectedSha256) {
       }
       return { ok: true, path: dest, sha256: digest };
     } catch (error) {
+      if (out && !out.destroyed) {
+        try { out.destroy(); } catch {}
+      }
       if (attempt === 3) return { ok: false, error: String(error.message || error) };
       await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
     }
@@ -117,19 +154,39 @@ async function fetchExpectedSha256(checksumsUrl, assetName) {
   return '';
 }
 
+function safeAssetName(name, fallback) {
+  const base = path.basename(String(name || '').trim());
+  return base && base !== '.' && base !== '..' ? base : fallback;
+}
+
+function isSafeDownloadUrl(url) {
+  try {
+    const parsed = new URL(String(url || ''));
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 async function downloadAndInstall(info, { relaunchHidden }) {
+  if (!info || typeof info !== 'object') return { ok: false, error: 'invalid-update-info' };
   if (process.platform === 'darwin') return installMac(info, { relaunchHidden });
   if (process.platform !== 'win32') {
     shell.openExternal(info.pageUrl || RELEASES_PAGE);
     return { ok: true, state: 'opened-browser' };
   }
-  if (!info.downloadUrl) {
+  if (!info.downloadUrl || !isSafeDownloadUrl(info.downloadUrl)) {
     shell.openExternal(info.pageUrl || RELEASES_PAGE);
     return { ok: false, error: 'no-asset', state: 'opened-browser' };
   }
   onProgress({ phase: 'download', percent: 0 });
-  const dest = path.join(os.tmpdir(), info.assetName || 'ChatBox-Setup.exe');
-  const expected = await fetchExpectedSha256(info.checksumsUrl, info.assetName);
+  const assetName = safeAssetName(info.assetName, 'ChatBox-Setup.exe');
+  const dest = path.join(os.tmpdir(), assetName);
+  const expected = await fetchExpectedSha256(info.checksumsUrl, assetName);
+  if (info.checksumsUrl && !expected) {
+    updateLog('checksum fetch/lookup failed');
+    return { ok: false, error: 'checksum-unavailable', state: 'download-failed', pageUrl: info.pageUrl || RELEASES_PAGE };
+  }
   const result = await downloadToFile(info.downloadUrl, dest, expected);
   if (!result.ok) {
     updateLog(`download failed: ${result.error}`);
@@ -197,13 +254,18 @@ rm -rf "$STAGE"
 `;
 
 async function installMac(info, { relaunchHidden }) {
-  if (!info.downloadUrl) {
+  if (!info.downloadUrl || !isSafeDownloadUrl(info.downloadUrl)) {
     shell.openExternal(info.pageUrl || RELEASES_PAGE);
     return { ok: false, error: 'no-asset', state: 'opened-browser' };
   }
   onProgress({ phase: 'download', percent: 0 });
-  const dest = path.join(os.tmpdir(), info.assetName || `ChatBox-${info.latest || 'update'}-${process.arch}.dmg`);
-  const expected = await fetchExpectedSha256(info.checksumsUrl, info.assetName);
+  const assetName = safeAssetName(info.assetName, `ChatBox-${info.latest || 'update'}-${process.arch}.dmg`);
+  const dest = path.join(os.tmpdir(), assetName);
+  const expected = await fetchExpectedSha256(info.checksumsUrl, assetName);
+  if (info.checksumsUrl && !expected) {
+    updateLog('checksum fetch/lookup failed');
+    return { ok: false, error: 'checksum-unavailable', state: 'download-failed', pageUrl: info.pageUrl || RELEASES_PAGE };
+  }
   const result = await downloadToFile(info.downloadUrl, dest, expected);
   if (!result.ok) {
     updateLog(`download failed: ${result.error}`);

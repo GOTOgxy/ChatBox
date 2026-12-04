@@ -424,6 +424,10 @@ html, body {
   flex-shrink: 0;
 }
 
+.icon-preview.light-tile {
+  color: #1f2328;
+}
+
 .icon-preview img {
   width: 26px;
   height: 26px;
