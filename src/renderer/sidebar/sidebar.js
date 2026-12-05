@@ -13,10 +13,11 @@ function applyFoldState() {
   document.body.classList.toggle('show-fold-triangle', inactiveAppsFolded || alwaysShowFoldTriangle);
   const foldBtn = document.getElementById('fold-inactive-btn');
   if (foldBtn) {
-    foldBtn.title = inactiveAppsFolded ? '展开不活动应用' : '收起不活动应用';
+    foldBtn.title = inactiveAppsFolded ? '展开不活动应用(显示未打开应用)' : '收起不活动应用(隐藏未打开应用)';
   }
   for (const [siteId, button] of buttons) {
-    button.classList.toggle('inactive-folded', inactiveAppsFolded && siteId !== currentActiveId);
+    const isOpened = openedIds.has(siteId) || siteId === currentActiveId;
+    button.classList.toggle('inactive-folded', inactiveAppsFolded && !isOpened);
   }
 }
 
@@ -228,6 +229,7 @@ window.chatbox.onOpened(({ opened }) => {
   for (const [siteId, button] of buttons) {
     button.classList.toggle('closed', !openedIds.has(siteId));
   }
+  applyFoldState();
 });
 
 const logoBtn = document.getElementById('logo-btn');

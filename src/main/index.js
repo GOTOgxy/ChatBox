@@ -1375,6 +1375,7 @@ function closeSiteView(ctx, id) {
     if (ctx.titlebarMode === 'docked') pushTitlebarState(ctx);
   }
   broadcastOpened(ctx);
+  scheduleAutoFold(ctx);
   rebuildTrayMenu();
 }
 
