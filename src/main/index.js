@@ -732,7 +732,23 @@ function createSiteView(ctx, site) {
   };
   view.webContents.on('did-navigate', syncUrl);
   view.webContents.on('did-navigate-in-page', syncUrl);
+  view.webContents.on('enter-html-full-screen', () => {
+    const owner = findWindowByView(view);
+    if (owner && owner.siteViews.get(owner.activeSiteId) === view) {
+      enterHtmlFullscreen(owner, view);
+    }
+  });
+  view.webContents.on('leave-html-full-screen', () => {
+    const owner = findWindowByView(view);
+    if (owner && (!owner.fullscreenView || owner.fullscreenView === view)) {
+      exitHtmlFullscreen(owner, { syncWindow: false });
+    }
+  });
   view.webContents.on('render-process-gone', (_event, details) => {
+    const owner = findWindowByView(view);
+    if (owner && owner.fullscreenView === view) {
+      exitHtmlFullscreen(owner, { syncWindow: true });
+    }
     if (details.reason !== 'clean-exit' && !view.webContents.isDestroyed()) {
       setTimeout(() => {
         if (!view.webContents.isDestroyed()) view.webContents.reload();
@@ -823,8 +839,60 @@ function broadcastTheme() {
   }
 }
 
+function dockedTitlebarShown(ctx) {
+  return Boolean(ctx && !ctx.htmlFullscreen && ctx.titlebarMode === 'docked' && ctx.dockedTitlebarVisible);
+}
+
+function syncDockedTitlebarView(ctx) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed() || !ctx.titlebarView || ctx.titlebarView.webContents.isDestroyed()) return;
+  const has = ctx.win.contentView.children.includes(ctx.titlebarView);
+  if (dockedTitlebarShown(ctx)) {
+    if (!has) ctx.win.contentView.addChildView(ctx.titlebarView);
+  } else if (has) {
+    ctx.win.contentView.removeChildView(ctx.titlebarView);
+  }
+}
+
 function sidebarPresent(ctx) {
-  return Boolean(ctx && (!ctx.sidebarHidden || ctx.sidebarOverlay));
+  return Boolean(ctx && !ctx.htmlFullscreen && (!ctx.sidebarHidden || ctx.sidebarOverlay));
+}
+
+function enterHtmlFullscreen(ctx, view) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  if (ctx.htmlFullscreen && ctx.fullscreenView === view) return;
+  ctx.htmlFullscreen = true;
+  ctx.fullscreenView = view || ctx.fullscreenView || null;
+  ctx.sidebarOverlay = false;
+  ctx.edgeDwell = 0;
+  stopDockedDrag(ctx);
+  stopSidebarResize(ctx);
+  if (ctx.titlebarWindow && !ctx.titlebarWindow.isDestroyed() && ctx.titlebarWindow.isVisible()) {
+    ctx.titlebarWindow.hide();
+  }
+  if (panelWindow && !panelWindow.isDestroyed() && panelWindow.isVisible() && panelOwnerId === ctx.id) {
+    hidePanel();
+  }
+  ensureSidebarOnTop(ctx);
+  syncDockedTitlebarView(ctx);
+  layoutViews(ctx);
+  syncCornerButton(ctx);
+  schedulePaintRefresh(ctx, { nudge: true, delays: [120] });
+}
+
+function exitHtmlFullscreen(ctx, { syncWindow = true } = {}) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  const wasFullscreen = Boolean(ctx.htmlFullscreen);
+  ctx.htmlFullscreen = false;
+  ctx.fullscreenView = null;
+  if (syncWindow && ctx.win.isFullScreen()) {
+    ctx.win.setFullScreen(false);
+  }
+  if (!wasFullscreen) return;
+  ensureSidebarOnTop(ctx);
+  syncDockedTitlebarView(ctx);
+  layoutViews(ctx);
+  syncCornerButton(ctx);
+  schedulePaintRefresh(ctx, { nudge: true, delays: [120] });
 }
 
 // 侧边栏可见时把它放到最上层(overlay 浮出时盖在全宽站点之上);隐藏时移除。
@@ -956,7 +1024,7 @@ function startEdgeWatch() {
     const edgeWidth = Math.max(2, Math.min(40, Number(config.sidebarEdgeWidth) || 16));
     const point = screen.getCursorScreenPoint();
     for (const ctx of windows.values()) {
-      if (!ctx.sidebarHidden) { ctx.edgeDwell = 0; continue; }
+      if (ctx.htmlFullscreen || !ctx.sidebarHidden) { ctx.edgeDwell = 0; continue; }
       if (!ctx.win || ctx.win.isDestroyed() || !ctx.win.isVisible() || !ctx.win.isFocused()) {
         if (ctx.sidebarOverlay) hideSidebarOverlay(ctx);
         ctx.edgeDwell = 0;
@@ -990,9 +1058,9 @@ function titlebarEffectivelyHidden(ctx) {
   return !ctx || !ctx.titlebarWindow || ctx.titlebarWindow.isDestroyed() || !ctx.titlebarWindow.isVisible();
 }
 
-// 右下角设置按钮:设置开启时常驻;否则仅在「侧边栏 + 标题栏都隐藏」时作为兜底跳出。
+// 右下角设置按钮:设置开启时常驻;否则仅在「侧边栏 + 标题栏都隐藏」时作为兜底跳出;网页全屏时隐藏。
 function cornerShouldShow(ctx) {
-  if (!ctx) return false;
+  if (!ctx || ctx.htmlFullscreen) return false;
   const fallback = ctx.sidebarHidden && titlebarEffectivelyHidden(ctx);
   return Boolean(config.cornerButton) || fallback;
 }
@@ -1094,11 +1162,11 @@ function layoutViews(ctx = getDefaultWindow()) {
   const bounds = ctx.win.getContentBounds();
   const width = bounds.width;
   const height = bounds.height;
-  const dockedShown = ctx.titlebarMode === 'docked' && ctx.dockedTitlebarVisible;
+  const dockedShown = dockedTitlebarShown(ctx);
   const topOffset = dockedShown ? TITLEBAR_HEIGHT : 0;
-  // 隐藏态站点占满全宽;overlay 浮出不改站点布局,只把侧边栏盖上去。
+  // 网页全屏时隐藏侧边栏/标题栏/角标并让当前站点铺满全屏;否则隐藏态站点占满全宽,overlay 浮出盖在上面。
   const sidebarW = currentSidebarWidth();
-  const siteX = ctx.sidebarHidden ? 0 : sidebarW;
+  const siteX = ctx.htmlFullscreen || ctx.sidebarHidden ? 0 : sidebarW;
   if (sidebarPresent(ctx)) {
     setViewBounds(ctx.sidebarView, { x: 0, y: topOffset, width: sidebarW, height: Math.max(0, height - topOffset) });
   }
@@ -1131,7 +1199,7 @@ function visibleChildViews(ctx) {
   if (sidebarPresent(ctx) && ctx.sidebarView && !ctx.sidebarView.webContents.isDestroyed()) views.push(ctx.sidebarView);
   const activeView = ctx.siteViews.get(ctx.activeSiteId);
   if (activeView && !activeView.webContents.isDestroyed()) views.push(activeView);
-  if (ctx.titlebarMode === 'docked' && ctx.dockedTitlebarVisible && ctx.titlebarView && !ctx.titlebarView.webContents.isDestroyed()) {
+  if (dockedTitlebarShown(ctx) && ctx.titlebarView && !ctx.titlebarView.webContents.isDestroyed()) {
     views.push(ctx.titlebarView);
   }
   if (cornerShouldShow(ctx) && ctx.cornerView && !ctx.cornerView.webContents.isDestroyed()) views.push(ctx.cornerView);
@@ -1313,6 +1381,9 @@ function activateSite(ctx, id, { focus = true, allowHidden = false } = {}) {
   const site = siteById(id);
   if (!site || (!site.enabled && !allowHidden && !ctx.siteViews.has(id))) return;
   if (!ctx.siteViews.has(id)) createSiteView(ctx, site);
+  if (ctx.htmlFullscreen && ctx.activeSiteId !== id) {
+    exitHtmlFullscreen(ctx, { syncWindow: true });
+  }
   if (ctx.activeSiteId && ctx.activeSiteId !== id) {
     const previous = ctx.siteViews.get(ctx.activeSiteId);
     if (previous) ctx.win.contentView.removeChildView(previous);
@@ -1361,6 +1432,9 @@ function closeSiteView(ctx, id) {
   if (!ctx) return;
   const view = ctx.siteViews.get(id);
   if (!view) return;
+  if (ctx.htmlFullscreen && (ctx.fullscreenView === view || ctx.activeSiteId === id)) {
+    exitHtmlFullscreen(ctx, { syncWindow: true });
+  }
   if (ctx.win && !ctx.win.isDestroyed()) {
     ctx.win.contentView.removeChildView(view);
   }
@@ -1393,6 +1467,9 @@ function goToDefaultApp(ctx) {
 // 回空白页:仅把当前视图移出内容区(仍常驻内存、侧边栏显示已打开),不销毁。
 function showBlank(ctx) {
   if (!ctx) return;
+  if (ctx.htmlFullscreen) {
+    exitHtmlFullscreen(ctx, { syncWindow: true });
+  }
   if (ctx.activeSiteId) {
     const view = ctx.siteViews.get(ctx.activeSiteId);
     if (view && ctx.win && !ctx.win.isDestroyed()) ctx.win.contentView.removeChildView(view);
@@ -1419,6 +1496,9 @@ function migrateOrOpenSiteInWindow(sourceCtx, targetCtx, id) {
   if (!site) return;
   if (sourceCtx && sourceCtx !== targetCtx && sourceCtx.siteViews.has(id) && !targetCtx.siteViews.has(id)) {
     const view = sourceCtx.siteViews.get(id);
+    if (sourceCtx.htmlFullscreen && (sourceCtx.fullscreenView === view || sourceCtx.activeSiteId === id)) {
+      exitHtmlFullscreen(sourceCtx, { syncWindow: true });
+    }
     if (sourceCtx.win && !sourceCtx.win.isDestroyed()) {
       sourceCtx.win.contentView.removeChildView(view);
     }
@@ -1616,6 +1696,8 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
     sidebarResize: null,
     sidebarHidden: Boolean(config.sidebarHidden),
     sidebarOverlay: false,
+    htmlFullscreen: false,
+    fullscreenView: null,
     edgeDwell: 0,
     activeSiteId: null,
     siteViews: new Map(),
@@ -1663,7 +1745,7 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
   if (ctx.titlebarMode === 'docked') ensureTitlebarWindow(ctx);
 
   const persistBounds = () => {
-    if (!ctx.isDefault || !ctx.win || ctx.win.isDestroyed() || ctx.win.isMaximized() || ctx.win.isMinimized()) return;
+    if (!ctx.isDefault || !ctx.win || ctx.win.isDestroyed() || ctx.win.isMaximized() || ctx.win.isMinimized() || ctx.win.isFullScreen() || ctx.htmlFullscreen) return;
     config.windowBounds = ctx.win.getBounds();
     configStore.save(config);
   };
@@ -2088,9 +2170,7 @@ function ensureTitlebarWindow(ctx) {
       ctx.titlebarWindow.contentView.removeChildView(ctx.titlebarView);
       ctx.titlebarWindow.hide();
     }
-    if (!ctx.win.contentView.children.includes(ctx.titlebarView)) {
-      ctx.win.contentView.addChildView(ctx.titlebarView);
-    }
+    syncDockedTitlebarView(ctx);
     layoutViews(ctx);
     pushTitlebarState(ctx);
     return;
@@ -2161,6 +2241,13 @@ function attachTitlebarEvents(ctx) {
   ctx.win.on('move', () => {
     positionFloatingTitlebar(ctx);
   });
+  ctx.win.on('enter-full-screen', () => {
+    layoutViews(ctx);
+  });
+  ctx.win.on('leave-full-screen', () => {
+    exitHtmlFullscreen(ctx, { syncWindow: false });
+    layoutViews(ctx);
+  });
   ctx.win.on('hide', () => {
     stopDockedDrag(ctx);
     stopSidebarResize(ctx);
@@ -2193,19 +2280,15 @@ function pushTitlebarState(ctx) {
 }
 
 function toggleTitlebar(ctx) {
-  if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
+  if (!ctx || !ctx.win || ctx.win.isDestroyed() || ctx.htmlFullscreen) return;
   if (ctx.titlebarMode === 'docked') {
     ensureTitlebarWindow(ctx);
     if (ctx.dockedTitlebarVisible) {
       ctx.dockedTitlebarVisible = false;
-      if (ctx.win.contentView.children.includes(ctx.titlebarView)) {
-        ctx.win.contentView.removeChildView(ctx.titlebarView);
-      }
+      syncDockedTitlebarView(ctx);
     } else {
       ctx.dockedTitlebarVisible = true;
-      if (!ctx.win.contentView.children.includes(ctx.titlebarView)) {
-        ctx.win.contentView.addChildView(ctx.titlebarView);
-      }
+      syncDockedTitlebarView(ctx);
       pushTitlebarState(ctx);
     }
     layoutViews(ctx);
