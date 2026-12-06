@@ -1042,10 +1042,12 @@ function createCornerView(ctx) {
   ctx.cornerView = view;
 }
 
-// 快捷入口竖条:只列侧边栏主列的 APP(启用且未收进盒子);仅跳转/完全隐藏都不出现。
+// 快捷入口竖条:主列 APP 以及本窗口临时打开的盒子 APP;隐藏 APP 关闭后自动退出竖条回盒子。
 function cornerSitesPayload(ctx) {
   return {
-    sites: enabledSites().filter((site) => site.inSidebar !== false).map((site) => ({ id: site.id, name: site.name, color: site.color, icon: site.icon, letter: site.letter })),
+    sites: sites
+      .filter((site) => (site.enabled && site.inSidebar !== false) || (ctx && ctx.siteViews.has(site.id)))
+      .map((site) => ({ id: site.id, name: site.name, color: site.color, icon: site.icon, letter: site.letter })),
     active: ctx ? ctx.activeSiteId : null
   };
 }
@@ -1309,7 +1311,7 @@ function buildMoveToSubmenu() {
 function activateSite(ctx, id, { focus = true, allowHidden = false } = {}) {
   if (!ctx || !ctx.win || ctx.win.isDestroyed()) return;
   const site = siteById(id);
-  if (!site || (!site.enabled && !allowHidden)) return;
+  if (!site || (!site.enabled && !allowHidden && !ctx.siteViews.has(id))) return;
   if (!ctx.siteViews.has(id)) createSiteView(ctx, site);
   if (ctx.activeSiteId && ctx.activeSiteId !== id) {
     const previous = ctx.siteViews.get(ctx.activeSiteId);
@@ -1352,6 +1354,7 @@ function activateSite(ctx, id, { focus = true, allowHidden = false } = {}) {
 function broadcastOpened(ctx) {
   if (!ctx) return;
   sendToSidebar(ctx, 'sites:opened', { opened: Array.from(ctx.siteViews.keys()) });
+  sendToCorner(ctx, 'corner:sites', cornerSitesPayload(ctx));
 }
 
 function closeSiteView(ctx, id) {
@@ -1835,7 +1838,7 @@ function switcherData(ctx = getActiveOrDefaultWindow()) {
   const list = [];
   for (const id of order) {
     const site = siteById(id);
-    if (site && site.enabled && !seen.has(id)) {
+    if (site && (site.enabled || (ctx && ctx.siteViews.has(id))) && !seen.has(id)) {
       seen.add(id);
       list.push(site);
     }

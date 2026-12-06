@@ -1,5 +1,6 @@
 const sitesEl = document.getElementById('sites');
 const buttons = new Map();
+const unreadCounts = new Map();
 let sites = [];
 let hotkeys = { switcher: '', showApp: '', sites: {} };
 let openedIds = new Set();
@@ -7,6 +8,28 @@ let currentActiveId = null;
 let inactiveAppsFolded = false;
 let alwaysShowFoldTriangle = false;
 let droppedInSidebar = false;
+
+function isBoxedConfig(site) {
+  return !site.enabled || site.inSidebar === false;
+}
+
+function isMainSidebarSite(site) {
+  return !isBoxedConfig(site) || openedIds.has(site.id);
+}
+
+function isBoxedSite(site) {
+  return isBoxedConfig(site) && !openedIds.has(site.id);
+}
+
+function mainSiteOrderMatches() {
+  const expected = sites.filter(isMainSidebarSite).map((site) => site.id);
+  if (expected.length !== buttons.size) return false;
+  let index = 0;
+  for (const id of buttons.keys()) {
+    if (id !== expected[index++]) return false;
+  }
+  return true;
+}
 
 function applyFoldState() {
   document.body.classList.toggle('inactive-folded', inactiveAppsFolded);
@@ -38,7 +61,7 @@ function render(list, activeId) {
   currentActiveId = activeId || null;
   sitesEl.innerHTML = '';
   buttons.clear();
-  list.filter((site) => site.enabled && site.inSidebar !== false).forEach((site, index) => {
+  list.filter(isMainSidebarSite).forEach((site, index) => {
     const button = document.createElement('button');
     button.className = 'site-btn' + (site.id === activeId ? ' active' : '');
     if (!openedIds.has(site.id)) button.classList.add('closed');
@@ -56,6 +79,12 @@ function render(list, activeId) {
       tile.insertBefore(img, tile.firstChild);
     } else {
       tile.insertBefore(document.createTextNode(site.letter), tile.firstChild);
+    }
+    const unread = unreadCounts.get(site.id) || 0;
+    if (unread > 0) {
+      const badge = button.querySelector('.badge');
+      badge.textContent = unread > 99 ? '99+' : String(unread);
+      badge.classList.add('show');
     }
     button.querySelector('.site-name').textContent = site.name;
     button.addEventListener('click', () => window.chatbox.activate(site.id));
@@ -103,13 +132,17 @@ function render(list, activeId) {
   refreshTitles();
   applyFoldState();
   renderHiddenList();
+  const activeBtn = currentActiveId ? buttons.get(currentActiveId) : null;
+  if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+    activeBtn.scrollIntoView({ block: 'nearest' });
+  }
 }
 
-// 盒子:收纳所有不在主列的 APP。两种属性 —— 仅跳转(默认,可被地址栏命中)
-// 与完全隐藏(右键设置,不被跳转);单击都是跳转,恢复/设置走右键。
+// 盒子:收纳所有不在主列且未在本窗口打开的 APP。两种属性 —— 仅跳转(默认,可被地址栏命中)
+// 与完全隐藏(右键设置,不被跳转);激活打开时临时移入左侧活跃列表,关闭后自动回到盒子。
 function renderHiddenList() {
   const holder = document.getElementById('hidden-sites');
-  const boxed = sites.filter((site) => !site.enabled || site.inSidebar === false);
+  const boxed = sites.filter(isBoxedSite);
   holder.innerHTML = '';
   const toggle = document.getElementById('hidden-toggle');
   toggle.style.display = boxed.length > 0 ? 'flex' : 'none';
@@ -166,10 +199,13 @@ if (foldInactiveBtn) {
 }
 
 function refreshTitles() {
-  for (const site of sites.filter((item) => item.enabled && item.inSidebar !== false)) {
+  for (const site of sites.filter(isMainSidebarSite)) {
     const button = buttons.get(site.id);
     if (button) {
-      button.title = `${site.name} (${displayAccel(hotkeys.sites[site.id])})`;
+      const accel = displayAccel(hotkeys.sites[site.id]);
+      button.title = isBoxedConfig(site)
+        ? `${site.name} (临时显示 · 关闭后回隐藏 app)`
+        : `${site.name} (${accel})`;
     }
   }
 }
@@ -202,10 +238,15 @@ window.chatbox.onActive(({ id }) => {
   for (const [siteId, button] of buttons) {
     button.classList.toggle('active', siteId === id);
   }
+  const activeBtn = id ? buttons.get(id) : null;
+  if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+    activeBtn.scrollIntoView({ block: 'nearest' });
+  }
   applyFoldState();
 });
 
 window.chatbox.onUnread(({ id, unread }) => {
+  unreadCounts.set(id, unread);
   const button = buttons.get(id);
   if (!button) return;
   const badge = button.querySelector('.badge');
@@ -226,10 +267,15 @@ window.chatbox.onSitesUpdate(({ sites: list, active, hotkeys: keys, opened }) =>
 
 window.chatbox.onOpened(({ opened }) => {
   openedIds = new Set(opened);
+  if (!mainSiteOrderMatches()) {
+    render(sites, currentActiveId);
+    return;
+  }
   for (const [siteId, button] of buttons) {
     button.classList.toggle('closed', !openedIds.has(siteId));
   }
   applyFoldState();
+  renderHiddenList();
 });
 
 const logoBtn = document.getElementById('logo-btn');
