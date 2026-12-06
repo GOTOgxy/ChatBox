@@ -129,9 +129,19 @@
             <span id="sidebar-edge-width-value" class="drag-height-value">16px</span>
           </div>
         </div>
-        <div class="setting-row" title="三条横杠的快捷入口:悬停向上展开 APP 竖条(点击进 APP),竖条底部为设置与侧边栏开关;单击横杠直接打开设置。关闭时仅在侧边栏与标题栏都隐藏时兜底出现。">
-          <span class="hotkey-label">右下角快捷入口</span>
-          <label class="check-row"><input id="corner-button" type="checkbox" /></label>
+        <div class="setting-row" title="控制悬浮快捷入口（≡ 按钮）的显示时机：悬停可展开应用列表及标题栏、侧边栏开关，单击打开设置，长按可拖动调整位置。默认仅在侧边栏与标题栏同时隐藏时兜底显示。">
+          <span class="hotkey-label">悬浮快捷入口</span>
+          <div class="seg">
+            <button id="corner-btn-fallback" class="seg-btn">仅隐栏时显示</button>
+            <button id="corner-btn-always" class="seg-btn">始终显示</button>
+          </div>
+        </div>
+        <div class="setting-row" title="长按悬浮快捷入口可自由拖动到窗口内任意位置；点击按钮可恢复到默认右下角。">
+          <span class="hotkey-label">悬浮入口位置</span>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span id="corner-pos-status" class="status" style="margin:0;"></span>
+            <button id="corner-pos-reset" class="btn ghost">恢复默认位置</button>
+          </div>
         </div>
         <div class="setting-row" title="box 图标(左上角)双击动作:隐藏到托盘可保活任何窗口(包括裂变窗口);关闭窗口对默认窗口仍隐藏到托盘,对裂变窗口则直接销毁释放内存。">
           <span class="hotkey-label">box 图标双击</span>
@@ -142,9 +152,12 @@
             <button id="logo-dbl-minimize" class="seg-btn">最小化</button>
           </div>
         </div>
-        <div class="setting-row" title="在侧边栏 box 图标下方常显小三角按钮;未勾选时仅在收起不活动应用后自动出现。按当前窗口独立生效,默认窗口会持久化并云同步。">
-          <span class="hotkey-label">常显折叠三角</span>
-          <label class="check-row"><input id="fold-triangle-always" type="checkbox" /></label>
+        <div class="setting-row" title="控制侧边栏 box 图标下方折叠按钮（小三角）的显示时机：仅收起时显示=仅在未打开应用处于收起状态时出现；始终显示=常驻显示。按当前窗口独立生效，默认窗口会持久化并云同步。">
+          <span class="hotkey-label">侧边栏折叠按钮</span>
+          <div class="seg">
+            <button id="fold-btn-on-fold" class="seg-btn">仅收起时显示</button>
+            <button id="fold-btn-always" class="seg-btn">始终显示</button>
+          </div>
         </div>
         <div class="setting-row" title="多少秒后自动收起当前窗口侧边栏中未打开的应用,保留已打开的应用(0=不自动收起)。按当前窗口独立生效,默认窗口会持久化并云同步。">
           <span class="hotkey-label">自动收起应用</span>

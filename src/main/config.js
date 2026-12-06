@@ -45,6 +45,7 @@ const LOCAL_DEFAULTS = {
   sidebarResizable: false,
   sidebarEdgeWidth: 16,
   cornerButton: false,
+  cornerPosition: null,
   logoDoubleClick: 'close',
   siteZoom: {},
   sync: {

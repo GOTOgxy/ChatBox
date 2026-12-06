@@ -268,9 +268,10 @@ function applySettingsUi(settings) {
   const edgeWidth = Number(settings.sidebarEdgeWidth) || 16;
   document.getElementById('sidebar-edge-width').value = edgeWidth;
   document.getElementById('sidebar-edge-width-value').textContent = `${edgeWidth}px`;
-  document.getElementById('corner-button').checked = Boolean(settings.cornerButton);
+  setCornerButtonUi(Boolean(settings.cornerButton));
+  document.getElementById('corner-pos-status').textContent = '';
   setLogoDoubleClickUi(settings.logoDoubleClick || 'close');
-  document.getElementById('fold-triangle-always').checked = Boolean(settings.alwaysShowFoldTriangle);
+  setFoldTriangleAlwaysUi(Boolean(settings.alwaysShowFoldTriangle));
   setAutoFoldUi(Number(settings.autoFoldInactiveSeconds) || 0);
   setSidebarHiddenUi(Boolean(settings.sidebarHidden));
   document.getElementById('sidebar-resizable').checked = !settings.sidebarResizable;
@@ -340,8 +341,19 @@ document.getElementById('sidebar-edge-width').addEventListener('input', (event) 
 document.getElementById('sidebar-edge-width').addEventListener('change', async (event) => {
   await window.chatbox.setSidebarEdgeWidth(Number(event.target.value));
 });
-document.getElementById('corner-button').addEventListener('change', async (event) => {
-  await window.chatbox.setCornerButton(event.target.checked);
+for (const [buttonId, enabled] of [['corner-btn-fallback', false], ['corner-btn-always', true]]) {
+  document.getElementById(buttonId).addEventListener('click', async () => {
+    const result = await window.chatbox.setCornerButton(enabled);
+    if (result.ok) setCornerButtonUi(result.cornerButton);
+  });
+}
+document.getElementById('corner-pos-reset').addEventListener('click', async () => {
+  const result = await window.chatbox.resetCornerPosition();
+  const statusEl = document.getElementById('corner-pos-status');
+  if (result && result.ok) {
+    statusEl.className = 'status';
+    statusEl.textContent = '已恢复默认位置';
+  }
 });
 document.getElementById('sidebar-resizable').addEventListener('change', async (event) => {
   await window.chatbox.setSidebarResizable(!event.target.checked);
@@ -758,6 +770,16 @@ function setTitlebarModeUi(mode) {
   document.getElementById('mode-docked').classList.toggle('active', mode === 'docked');
 }
 
+function setCornerButtonUi(enabled) {
+  document.getElementById('corner-btn-fallback').classList.toggle('active', !enabled);
+  document.getElementById('corner-btn-always').classList.toggle('active', Boolean(enabled));
+}
+
+function setFoldTriangleAlwaysUi(enabled) {
+  document.getElementById('fold-btn-on-fold').classList.toggle('active', !enabled);
+  document.getElementById('fold-btn-always').classList.toggle('active', Boolean(enabled));
+}
+
 function setLogoDoubleClickUi(value) {
   document.getElementById('logo-dbl-close').classList.toggle('active', !['maximize', 'minimize', 'hide'].includes(value));
   document.getElementById('logo-dbl-hide').classList.toggle('active', value === 'hide');
@@ -951,9 +973,12 @@ for (const [buttonId, value] of [['logo-dbl-close', 'close'], ['logo-dbl-hide', 
   });
 }
 
-document.getElementById('fold-triangle-always').addEventListener('change', async (event) => {
-  await window.chatbox.setAlwaysShowFoldTriangle(event.target.checked);
-});
+for (const [buttonId, alwaysShow] of [['fold-btn-on-fold', false], ['fold-btn-always', true]]) {
+  document.getElementById(buttonId).addEventListener('click', async () => {
+    const result = await window.chatbox.setAlwaysShowFoldTriangle(alwaysShow);
+    if (result.ok) setFoldTriangleAlwaysUi(result.alwaysShowFoldTriangle);
+  });
+}
 
 for (const seconds of [0, 30, 120, 300]) {
   document.getElementById(`auto-fold-${seconds}`).addEventListener('click', async () => {

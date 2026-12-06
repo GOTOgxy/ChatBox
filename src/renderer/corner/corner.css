@@ -16,6 +16,14 @@ body {
   gap: 6px;
 }
 
+body.expand-down {
+  justify-content: flex-start;
+}
+
+body.expand-down #corner-btn {
+  order: -1;
+}
+
 /* 悬停展开的 APP 竖条:图标列 + 设置 / 侧边栏开关 */
 #corner-strip {
   display: none;
@@ -27,7 +35,6 @@ body {
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 6px 24px var(--shadow);
 }
 
 #corner-strip.expanded { display: flex; }
@@ -90,8 +97,17 @@ body {
   align-items: center;
   justify-content: center;
   opacity: 0.5;
-  box-shadow: 0 2px 10px var(--shadow);
-  transition: opacity 0.15s, color 0.15s;
+  transition: opacity 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.15s;
+  user-select: none;
+  touch-action: none;
 }
 
 #corner-btn:hover { opacity: 1; color: var(--text); }
+
+#corner-btn.dragging {
+  cursor: grabbing;
+  opacity: 1;
+  color: var(--text);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}

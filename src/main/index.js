@@ -866,6 +866,7 @@ function enterHtmlFullscreen(ctx, view) {
   ctx.edgeDwell = 0;
   stopDockedDrag(ctx);
   stopSidebarResize(ctx);
+  stopCornerDrag(ctx);
   if (ctx.titlebarWindow && !ctx.titlebarWindow.isDestroyed() && ctx.titlebarWindow.isVisible()) {
     ctx.titlebarWindow.hide();
   }
@@ -1058,26 +1059,120 @@ function titlebarEffectivelyHidden(ctx) {
   return !ctx || !ctx.titlebarWindow || ctx.titlebarWindow.isDestroyed() || !ctx.titlebarWindow.isVisible();
 }
 
-// 右下角设置按钮:设置开启时常驻;否则仅在「侧边栏 + 标题栏都隐藏」时作为兜底跳出;网页全屏时隐藏。
+// 悬浮快捷入口:设置开启时常驻;否则仅在「侧边栏 + 标题栏都隐藏」时作为兜底跳出;网页全屏时隐藏。
 function cornerShouldShow(ctx) {
   if (!ctx || ctx.htmlFullscreen) return false;
   const fallback = ctx.sidebarHidden && titlebarEffectivelyHidden(ctx);
   return Boolean(config.cornerButton) || fallback;
 }
 
+function normalizeCornerPosition(pos) {
+  if (!pos || typeof pos !== 'object') return null;
+  const rx = Number(pos.rx);
+  const ry = Number(pos.ry);
+  if (!Number.isFinite(rx) || !Number.isFinite(ry)) return null;
+  return {
+    rx: Math.max(0, Math.min(1, rx)),
+    ry: Math.max(0, Math.min(1, ry))
+  };
+}
+
+function cornerAnchorBounds(ctx) {
+  const bounds = ctx.win.getContentBounds();
+  const topOffset = dockedTitlebarShown(ctx) ? TITLEBAR_HEIGHT : 0;
+  const minX = CORNER_MARGIN;
+  const maxX = Math.max(minX, bounds.width - CORNER_STRIP_WIDTH - CORNER_MARGIN);
+  const minY = topOffset + CORNER_MARGIN;
+  const maxY = Math.max(minY, bounds.height - CORNER_SIZE - CORNER_MARGIN);
+  const pos = normalizeCornerPosition(ctx.cornerPosition);
+  const x = pos ? Math.round(minX + pos.rx * (maxX - minX)) : maxX;
+  const y = pos ? Math.round(minY + pos.ry * (maxY - minY)) : maxY;
+  return { bounds, minX, maxX, minY, maxY, x, y };
+}
+
 function positionCornerButton(ctx) {
   if (!ctx || !ctx.cornerView || ctx.cornerView.webContents.isDestroyed() || !ctx.win || ctx.win.isDestroyed()) return;
-  const bounds = ctx.win.getContentBounds();
-  // 悬停展开时把视图向上长高,容纳 APP 竖条;右缘与底缘保持不动。
-  // 宽度恒定(竖条宽),悬停只长高:横杠按钮水平位置不随展开移动。
-  const width = CORNER_STRIP_WIDTH;
-  const height = Math.min(ctx.cornerExpandedHeight || CORNER_SIZE, Math.max(CORNER_SIZE, bounds.height - CORNER_MARGIN * 2));
-  ctx.cornerView.setBounds({
-    x: Math.max(0, bounds.width - width - CORNER_MARGIN),
-    y: Math.max(0, bounds.height - height - CORNER_MARGIN),
-    width,
-    height
-  });
+  const { bounds, minY, x, y } = cornerAnchorBounds(ctx);
+  const expandedH = ctx.cornerExpandedHeight || 0;
+  if (expandedH <= CORNER_SIZE) {
+    sendToCorner(ctx, 'corner:direction', { direction: 'up' });
+    setViewBounds(ctx.cornerView, { x, y, width: CORNER_STRIP_WIDTH, height: CORNER_SIZE });
+    return;
+  }
+  const above = Math.max(0, y - minY);
+  const below = Math.max(0, (bounds.height - CORNER_MARGIN) - (y + CORNER_SIZE));
+  const neededExtra = expandedH - CORNER_SIZE;
+  const direction = above < neededExtra && below > above ? 'down' : 'up';
+  sendToCorner(ctx, 'corner:direction', { direction });
+  if (direction === 'down') {
+    const height = Math.min(expandedH, Math.max(CORNER_SIZE, CORNER_SIZE + below));
+    setViewBounds(ctx.cornerView, { x, y, width: CORNER_STRIP_WIDTH, height });
+  } else {
+    const height = Math.min(expandedH, Math.max(CORNER_SIZE, CORNER_SIZE + above));
+    const topY = Math.max(minY, y + CORNER_SIZE - height);
+    setViewBounds(ctx.cornerView, { x, y: topY, width: CORNER_STRIP_WIDTH, height });
+  }
+}
+
+function startCornerDrag(ctx, screenX, screenY) {
+  if (!ctx || !ctx.win || ctx.win.isDestroyed() || ctx.cornerDrag || ctx.htmlFullscreen) return;
+  if (!cornerShouldShow(ctx)) return;
+  ctx.cornerExpandedHeight = 0;
+  positionCornerButton(ctx);
+  const { x, y } = cornerAnchorBounds(ctx);
+  const content = ctx.win.getContentBounds();
+  const cursor = screen.getCursorScreenPoint();
+  const startX = Number.isFinite(screenX) ? screenX : cursor.x;
+  const startY = Number.isFinite(screenY) ? screenY : cursor.y;
+  const offsetX = startX - (content.x + x);
+  const offsetY = startY - (content.y + y);
+  ctx.cornerDrag = {
+    offsetX,
+    offsetY,
+    timer: setInterval(() => {
+      if (!ctx.win || ctx.win.isDestroyed() || !ctx.cornerDrag) {
+        stopCornerDrag(ctx);
+        return;
+      }
+      const cur = screen.getCursorScreenPoint();
+      const rect = ctx.win.getContentBounds();
+      const { minX, maxX, minY, maxY } = cornerAnchorBounds(ctx);
+      const nextX = Math.max(minX, Math.min(maxX, Math.round(cur.x - rect.x - ctx.cornerDrag.offsetX)));
+      const nextY = Math.max(minY, Math.min(maxY, Math.round(cur.y - rect.y - ctx.cornerDrag.offsetY)));
+      ctx.cornerPosition = {
+        rx: maxX > minX ? (nextX - minX) / (maxX - minX) : 1,
+        ry: maxY > minY ? (nextY - minY) / (maxY - minY) : 1
+      };
+      ctx.cornerExpandedHeight = 0;
+      positionCornerButton(ctx);
+    }, 16)
+  };
+}
+
+function stopCornerDrag(ctx = null, { save = true } = {}) {
+  if (!ctx) {
+    for (const item of windows.values()) stopCornerDrag(item, { save });
+    return;
+  }
+  if (!ctx.cornerDrag) return;
+  clearInterval(ctx.cornerDrag.timer);
+  ctx.cornerDrag = null;
+  if (save) {
+    config.cornerPosition = normalizeCornerPosition(ctx.cornerPosition);
+    configStore.save(config);
+  }
+}
+
+function resetCornerPosition() {
+  stopCornerDrag(null, { save: false });
+  config.cornerPosition = null;
+  configStore.save(config);
+  for (const ctx of windows.values()) {
+    ctx.cornerPosition = null;
+    ctx.cornerExpandedHeight = 0;
+    positionCornerButton(ctx);
+  }
+  return { ok: true };
 }
 
 function syncCornerButton(ctx) {
@@ -1694,6 +1789,8 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
     dockedTitlebarVisible: true,
     dockedDrag: null,
     sidebarResize: null,
+    cornerDrag: null,
+    cornerPosition: normalizeCornerPosition(config.cornerPosition),
     sidebarHidden: Boolean(config.sidebarHidden),
     sidebarOverlay: false,
     htmlFullscreen: false,
@@ -1785,6 +1882,7 @@ function createChatWindow({ isDefault = false, initialSiteId = undefined, bounds
     }
     stopDockedDrag(ctx);
     stopSidebarResize(ctx);
+    stopCornerDrag(ctx, { save: false });
     for (const timer of ctx.repaintFollowupTimers) clearTimeout(timer);
     ctx.repaintFollowupTimers = [];
     if (ctx.titlebarWindow && !ctx.titlebarWindow.isDestroyed()) {
@@ -2251,16 +2349,19 @@ function attachTitlebarEvents(ctx) {
   ctx.win.on('hide', () => {
     stopDockedDrag(ctx);
     stopSidebarResize(ctx);
+    stopCornerDrag(ctx);
     if (ctx.titlebarWindow && !ctx.titlebarWindow.isDestroyed()) ctx.titlebarWindow.hide();
     hideSidebarOverlay(ctx);
   });
   ctx.win.on('minimize', () => {
     stopDockedDrag(ctx);
     stopSidebarResize(ctx);
+    stopCornerDrag(ctx);
   });
   ctx.win.on('blur', () => {
     stopDockedDrag(ctx);
     stopSidebarResize(ctx);
+    stopCornerDrag(ctx);
     hideSidebarOverlay(ctx);
   });
 }
@@ -2945,6 +3046,7 @@ function setupIpc() {
     for (const ctx of windows.values()) syncCornerButton(ctx);
     return { ok: true, cornerButton: config.cornerButton };
   });
+  ipcMain.handle('settings:reset-corner-position', () => resetCornerPosition());
   // 仅恢复「界面」 tab 里的设置为默认,不动通用/网络/快捷键/云同步等。
   ipcMain.handle('settings:reset-ui', (event) => {
     const owner = resolveTargetWindow(event);
@@ -2960,6 +3062,7 @@ function setupIpc() {
     config.sidebarResizable = L.sidebarResizable;
     config.sidebarWidth = L.sidebarWidth;
     config.cornerButton = L.cornerButton;
+    config.cornerPosition = L.cornerPosition;
     config.logoDoubleClick = L.logoDoubleClick;
     config.alwaysShowFoldTriangle = P.alwaysShowFoldTriangle;
     config.autoFoldInactiveSeconds = P.autoFoldInactiveSeconds;
@@ -2971,9 +3074,11 @@ function setupIpc() {
       sendToSidebar(ctx, 'accent:update', { accentColor: config.accentColor });
       setSidebarHidden(ctx, config.sidebarHidden);
       setTitlebarMode(ctx, P.titlebarMode);
+      setInactiveAppsFolded(ctx, false);
       setAlwaysShowFoldTriangle(ctx, P.alwaysShowFoldTriangle);
       setAutoFoldInactiveSeconds(ctx, P.autoFoldInactiveSeconds);
     }
+    resetCornerPosition();
     setSidebarResizable(config.sidebarResizable);
     layoutAllViews();
     for (const ctx of windows.values()) syncCornerButton(ctx);
@@ -3340,12 +3445,20 @@ function setupIpc() {
     showWindow(ctx);
     openPanel('site-config', { site }, ctx);
   });
-  // 右下角快捷入口:悬停展开竖条 / 竖条内进 APP / 竖条内开关侧边栏。
+  // 悬浮快捷入口:悬停展开竖条 / 长按拖动位置 / 竖条内进 APP / 竖条内开关侧边栏。
   ipcMain.on('corner:hover', (event, payload) => {
     const ctx = resolveTargetWindow(event);
-    if (!ctx) return;
+    if (!ctx || ctx.cornerDrag) return;
     ctx.cornerExpandedHeight = payload && payload.expanded ? Math.max(0, Number(payload.height) || 0) : 0;
     positionCornerButton(ctx);
+  });
+  ipcMain.on('corner:drag-start', (event, payload = {}) => {
+    const ctx = resolveTargetWindow(event);
+    if (ctx) startCornerDrag(ctx, payload && payload.screenX, payload && payload.screenY);
+  });
+  ipcMain.on('corner:drag-end', (event) => {
+    const ctx = resolveTargetWindow(event);
+    if (ctx) stopCornerDrag(ctx);
   });
   ipcMain.on('corner:activate', (event, id) => {
     const ctx = resolveTargetWindow(event);
