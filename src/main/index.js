@@ -628,7 +628,11 @@ function createSiteView(ctx, site) {
   const view = new WebContentsView({
     webPreferences: {
       partition: `persist:${site.id}`,
-      backgroundThrottling: false,
+      // Keep inactive site views in Chromium's background budget.  Site views
+      // are removed from the window while another site is active, so disabling
+      // throttling here made every open ChatGPT/AI page keep running timers,
+      // layout work, and React updates at full speed.
+      backgroundThrottling: true,
       contextIsolation: true,
       sandbox: true,
       preload: path.join(__dirname, '..', 'preload', 'site.js'),

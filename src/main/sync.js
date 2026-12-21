@@ -89,10 +89,19 @@ function authHeader() {
 }
 
 async function request(method, url, body) {
-  const response = await net.fetch(url, {
+  // Chromium may reuse a cached GET response for WebDAV resources. That is
+  // particularly confusing here because the server can already contain a new
+  // revision while the client keeps reading the previous JSON. Add a cache
+  // buster and explicit revalidation for downloads.
+  let requestUrl = url;
+  if (method === 'GET') {
+    requestUrl += `${requestUrl.includes('?') ? '&' : '?'}chatboxSync=${Date.now()}`;
+  }
+  const response = await net.fetch(requestUrl, {
     method,
     headers: {
       Authorization: authHeader(),
+      ...(method === 'GET' ? { 'Cache-Control': 'no-cache, no-store', Pragma: 'no-cache' } : {}),
       ...(method === 'PROPFIND' ? { Depth: '0' } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {})
     },
